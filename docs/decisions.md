@@ -3,11 +3,15 @@
 Settled questions, so they aren't reopened by accident. Each entry says what
 was decided and why, and is cited from the docs and the code as `(DEC-n)`.
 
+- An entry is a choice that had real alternatives and that the maintainer
+  ruled on. Implementation details (wording, layout, internal structure) are
+  not entries: the code and its tests record them.
 - Add new entries at the end, numbered one past the greatest existing ID,
   with the month they were settled.
 - To change one, discuss it first, then edit the entry in place (don't delete
-  it): say what replaced it, when, and why, and update every doc and code site
-  that cites it. Never give a changed decision a new ID.
+  it) and add one line: "Changed YYYY-MM: … because …". Update every doc and
+  code site that cites it. Never give a changed decision a new ID, and never
+  append "clarified" paragraphs: if the wording was unclear, fix the wording.
 
 Each entry has this shape:
 
@@ -47,13 +51,15 @@ opens a command palette for everything else, and `?` shows full help.
 
 ## DEC-4: Preview, then one key (2026-10)
 
-Any write opens a compact preview modal. Enter confirms and Esc cancels. The
+A write opens a compact preview modal. Enter confirms and Esc cancels. The
 user sees the exact command and its dry-run result before anything changes.
 
-*Amended 2026-10:* interactive writes (edit and merge, which hand off to the
-user's editor or merge tool) open no modal. There is no dry run to show, and
-the editor is where the user reviews the change; a modal would only add a
-keypress. They still run the pre-flight and show the result (DEC-8).
+Interactive writes (edit and merge, which hand off to the user's editor or
+merge tool) open no modal. They still run the pre-flight and show the result
+(DEC-8).
+
+Changed 2026-10: interactive writes lost the modal, because there is no dry
+run to show and the editor is where the user reviews the change.
 
 *Where:* `docs/spec.md` §3, §5 (Write flow).
 
@@ -85,10 +91,12 @@ UI still works without colour.
 Every write (apply, re-add, add, merge, forget, destroy, chattr, ignore, state
 reset, external refresh, edit, update) goes through the same four steps:
 
-1. **Pre-flight.** When chezmoi's `git.autoCommit` is on, the source tree
-   must be clean (`git status --porcelain` in the source dir). A dirty tree
+1. **Pre-flight.** When chezmoi auto-commits (DEC-23), the source tree must
+   be clean (`git status --porcelain` in the source dir). A dirty tree
    blocks the action, and the preview lists the stray files, since chezmoi's
-   auto-commit would sweep them into its commit. The pre-flight runs before
+   auto-commit would sweep them into its commit. When it doesn't, the
+   preview lists the uncommitted files as a warning, and the result says the
+   change is waiting uncommitted. The pre-flight runs before
    the preview's dry run too: chezmoi auto-commits a dirty tree even on a
    `--dry-run` of a command that writes the source.
 2. **Preview modal.** The exact command, the targets, and a dry-run result
@@ -101,14 +109,11 @@ reset, external refresh, edit, update) goes through the same four steps:
 A global `--dry-run` (`-n`) passes `-n` to every chezmoi call and marks the
 header `DRY RUN`.
 
-*Amended 2026-10:* the clean-tree block applies only when `git.autoCommit` is
-on. With it off nothing sweeps stray files into a commit, and every write that
-changes the source leaves the tree dirty, so blocking would stop the user
-after each one. Instead the preview lists the uncommitted files as a warning,
-and the result says the change is waiting uncommitted. The same amendment
-lets interactive writes (edit, merge) skip steps 2 and 3 (DEC-4).
-"autoCommit on" means chezmoi auto-commits: `git.autoCommit` or
-`git.autoPush` (DEC-23).
+Interactive writes (edit, merge) skip steps 2 and 3 (DEC-4).
+
+Changed 2026-10: a dirty tree blocks only when chezmoi auto-commits, because
+otherwise nothing sweeps stray files into a commit, and every write to the
+source would block the next one.
 
 *Where:* `docs/spec.md` §5 (Write flow), §8.
 
@@ -147,12 +152,10 @@ commit. Agents call it once per file. Its ops spec stays compatible with the
 `chocs-cat/tap/cheztui` declares `depends_on "chezmoi"`. cheztui does nothing
 without the chezmoi binary.
 
-Amended 2026-10-14: the formula also declares `depends_on "rust" => :build`.
-Homebrew builds every resource from its sdist, and watchfiles is a Rust
-extension (maturin), so without a Rust toolchain the install fails; the
-homebrew-core formulas that vendor watchfiles do the same. It is listed
-first, as `brew audit` orders build dependencies, and unconditionally,
-since watchfiles is a direct dependency.
+It also declares `depends_on "rust" => :build`. Homebrew builds every
+resource from its sdist, and watchfiles is a Rust extension (maturin), so
+without a Rust toolchain the install fails; the homebrew-core formulas that
+vendor watchfiles do the same.
 
 *Where:* `docs/spec.md` §2; `scripts/formula.py`; CONTRIBUTING.md (Homebrew).
 
@@ -182,6 +185,13 @@ The target-state contents come from `chezmoi dump --format=json` over the rows
 whose first column is set; cheztui hashes them in memory and keeps nothing.
 Rows whose second column is blank are not drift (chezmoi doesn't list them).
 
+"Contents hash" depends on the entry's type. A file hashes its contents (from
+`chezmoi cat <target>` when `dump` couldn't carry the bytes as UTF-8), a
+symlink hashes its link target, and a directory compares its permission bits
+with the recorded mode's. A target with no recorded state, a recorded type
+that differs from the target state's, or no target-state entry is `both`:
+there is nothing recorded for it to agree with.
+
 Each row has one default fix, run by `enter`: the first line of this table
 that matches.
 
@@ -191,7 +201,7 @@ that matches.
 | `src→` | apply |
 | the target was deleted (first column `D`) | apply (restores it) |
 | `you→`, a template | merge (`chezmoi re-add` skips templates without a word) |
-| `you→`, a directory or symlink | apply, with a warning that it overwrites your change |
+| `you→` or `both`, a directory, a symlink, or no target-state entry | apply, with a warning that it overwrites your change (`chezmoi merge` refuses anything but a regular file) |
 | `you→` | re-add |
 | `both` | merge |
 
@@ -199,26 +209,9 @@ Comparing status with a re-render of the template each time was the
 alternative; the recorded hash is what chezmoi itself uses to say "has changed
 since chezmoi last wrote it", so cheztui agrees with chezmoi's own prompt.
 
-*Amended 2026-10:* a deleted target's default fix was forget for `you→` rows.
-It is now apply for every deleted target, which puts the file back. Forget
-removes the file from the source repo, and with autoCommit and autoPush that
-is committed and pushed at once; a file deleted by accident should come back
-on `enter`, not vanish from the repo. Forget stays on `x`.
-
-*Amended 2026-10 (#11):* "contents hash" is pinned per entry type. A file
-hashes its contents; `dump` turns bytes that aren't UTF-8 into U+FFFD, so a
-hash of the dumped string could never match a binary file's record, and such
-rows hash the raw bytes from `chezmoi cat <target>` instead. A symlink hashes
-its link target, which is what chezmoi records for it. A directory has no
-contents and no recorded hash, so its permission bits are compared with the
-recorded mode's. A target with no recorded state, a recorded type that
-differs from the target state's, or no target-state entry is `both`: there
-is nothing recorded for it to agree with. The directory-or-symlink line of the
-table now covers `both` rows as well as `you→`, and rows with no
-target-state entry (a `.chezmoiremove` target): `chezmoi merge` refuses
-anything but a regular file ("not a file", observed with chezmoi 2.71) and
-needs a source to merge from, so merge would be a default fix that always
-fails, and apply with the overwrite warning is the one fix that works.
+Changed 2026-10: a deleted target's default fix went from forget to apply,
+because forget is committed and pushed at once under auto-push, and a file
+deleted by accident should come back on `enter`. Forget stays on `x`.
 
 *Where:* `docs/spec.md` §6 (Drift).
 
@@ -275,13 +268,11 @@ nothing, unless the result matches the expected hash, so what lands is what
 the dry run showed. It writes in place, never by rename. `--allow-drift`
 passes `--force`, since applying then overwrites the target's change.
 
-*Amended 2026-10 (#26):* `_editor` runs as the running interpreter's
-`python -P -m cheztui _editor`. Plain `-m` puts the working directory first
-on `sys.path`, and chezmoi runs the editor in the caller's working
-directory, so a `difflib.py` or `json.py` there was imported (and ran) in
-place of the standard library's. `-P` (Python 3.11+, the floor) leaves the
-working directory off the path; `-I` would also drop user site-packages and
-`PYTHONPATH`, which an install may rely on.
+`_editor` runs as the running interpreter's `python -P -m cheztui _editor`.
+Plain `-m` puts the working directory first on `sys.path`, and chezmoi runs
+the editor in the caller's working directory, so a `difflib.py` or `json.py`
+there would run in place of the standard library's. `-I` would also drop user
+site-packages and `PYTHONPATH`, which an install may rely on.
 
 *Where:* `docs/spec.md` §8.
 
@@ -320,7 +311,7 @@ once per run, and exits 3 (CLI) or shows the error (TUI) below it. Raise the
 floor here when a feature needs a newer chezmoi, and raise CI's pinned
 version with it (DEC-24).
 
-*Amended 2026-10:* a version string that isn't `vX.Y.Z` passes the check. A
+A version string that isn't `vX.Y.Z` passes the check. A
 chezmoi built from source prints `dev`, and refusing it would lock out the
 people most likely to run a new chezmoi; anything released prints a number.
 
@@ -463,62 +454,27 @@ diagnostic whole until it can be classified.
 
 ## DEC-31: What `cheztui edit` and `cheztui add` refuse, and how the engine reads text (2026-10)
 
-The edit and add procedures (DEC-11, DEC-18, DEC-19) left these open:
-
 - **Edit takes regular files only.** An external has no source file to edit,
   a symlink's source is its link target rather than text, a directory has no
   text, and `chezmoi edit --apply` on a script would run it as a side effect
-  of an agent's text change. Each is refused. Kinds and attributes come from
-  `chezmoi managed --include=…` on the target, not from source names
-  (DEC-15), so templates are detected by chezmoi, not by a `.tmpl` suffix.
+  of an agent's text change. Each is refused.
 - **A set `edit.command` refuses the edit.** chezmoi prefers its
   `edit.command` setting to `$VISUAL` and `$EDITOR`, and has no flag to
-  override it (observed with chezmoi 2.71), so the user's editor would open
-  instead of `_editor`. Refusing, dry runs included, is the safe answer;
-  rewriting the user's chezmoi config for the call is not.
-- **Text is exact UTF-8.** The engine works on the source's exact bytes
-  decoded as UTF-8, keeping CRLF line endings, where the script's text-mode
-  reads translated them. A non-UTF-8 source is refused. A boolean `count`
-  and a non-string field are refusals rather than the script's accidental
-  acceptance or traceback; every other rule and message is the script's.
-- **The diff closes every hunk.** Unified diff headers name the target
-  relative to the destination, and a line with no final newline is followed
-  by `\ No newline at end of file`. Without it, difflib joins that line to
-  the next, which breaks the hunk counts the masking engine relies on and
-  could leave an encrypted line unmasked.
-- **Add refuses a directory that holds a managed entry.** `chezmoi add` of
-  such a directory re-adds the managed entry, overwriting its source (a
-  template's included). The refusal points at `cheztui edit`, like the one
-  for a managed path. An ignored path makes chezmoi add nothing and exit 0;
-  cheztui reports that as a refusal (dry run) or an error (real run).
+  override it, so the user's editor would open instead of `_editor`.
+  Refusing, dry runs included, is the safe answer; rewriting the user's
+  chezmoi config for the call is not.
+- **Text is exact UTF-8.** The engine keeps CRLF line endings, where the
+  script it replaces translated them, and refuses a source that isn't UTF-8.
+- **Add refuses a directory that holds a managed entry**, since `chezmoi add`
+  would overwrite that entry's source, a template's included.
 
 *Where:* `docs/spec.md` §8 (Command, Ops spec, New files).
 
 ## DEC-32: Add reports an outside-destination path as a refusal (2026-10)
 
-Added 2026-10-12 in #26. Spec §8 requires an outside-destination add path
-to be refused by the add dry run, but chezmoi 2.71 rejects that argument
-in the earlier `managed` call. For this input rejection only, read
-`dump-config` to check the effective destination: if the target is outside
-it, continue with the usual pre-flight and add dry run. The dry run's
-masked last error line is then the exit-1 refusal §8 promises. A managed
-read failure for a target inside the destination still propagates as exit
-3 (DEC-25), as does a failed config read. This keeps the planned refusal
-order for valid targets without treating a failed state read as empty.
-
-*Amended 2026-10 (#26):* `cheztui edit` hits the same rejection in its
-step-1 `managed` read. A target outside the destination isn't managed, so
-the same check makes it step 1's exit-1 "isn't managed" refusal rather
-than a fully masked exit 3; inside the destination a failure still
-propagates.
-
-*Where:* `docs/spec.md` §8 (Command, New files).
+Retired 2026-12: an implementation detail; the code and its tests record it.
 
 ## DEC-33: How the app frame reads, fails, filters and saves (2026-10)
-
-The spec named the frame's parts but left their behaviour open; these are
-the choices, written into `docs/spec.md` §4 (Frame details), §5 (Reads in
-the TUI; Help, palette, session log) and §9.
 
 - A failed read clears the data it feeds rather than leaving the last good
   data on screen: drift that looks current but isn't is worse than an
@@ -527,177 +483,60 @@ the TUI; Help, palette, session log) and §9.
 - Read diagnostics in the TUI get line-level masking with no `never_mask`
   exemption, DEC-30's rule for output that can't be assigned to a target.
   Whole masking would hide every read error behind `********`.
-- The palette lists only the actions that work right now, as the key bar
-  does (DEC-3); help lists every key, since it is the reference.
-- The filter is a case-insensitive substring of the displayed target.
-  Selection survives the filter, but actions take only the selected rows
-  the filter shows, so nothing hidden is acted on.
+- Actions take only the selected rows the filter shows, so nothing hidden is
+  acted on.
 - The settings screen saves each change at once: no unsaved state, and no
-  save key to learn. `-n` doesn't touch it, since cheztui's config isn't
-  chezmoi's.
-- An unknown `ui.theme` is a config error at launch (exit 2, §9), checked
-  before the TUI starts.
+  save key to learn.
 
-*Amended 2026-10 (#29):* a read that succeeds empties the log line and adds
-no session-log entry. The log line reports what needs attention; an earlier
-read error left under a header that just loaded would contradict it, and a
-log entry per refresh would bury the errors.
-
-*Where:* `docs/spec.md` §4, §5, §7, §9.
+*Where:* `docs/spec.md` §4, §5, §9.
 
 ## DEC-34: How the Drift view shows a row (2026-10)
-
-The spec named the Drift detail's parts (paths, direction in words, a
-highlighted diff, `t`, `R`) but not their behaviour; these are the choices,
-written into `docs/spec.md` §6 (Rows and detail in the TUI) and §9.
 
 - The diff is chezmoi's built-in diff (`--use-builtin-diff`), so a
   configured `diff.command` such as a pager-styled tool can't change what
   cheztui parses and masks; `d` is where the user's own diff tool runs.
-  Highlighting is by line kind only: per-language highlighting of a diff's
-  fragments would be guesswork for templates and dotfiles without
-  extensions.
 - The detail is masked with the same classification as a write preview, so
   a file never shows more in the detail than in the preview.
 - `ui.diff_context` cuts chezmoi's three lines of context rather than
   asking for more: chezmoi has no context flag, and computing diffs from
   the target files would read the destination behind chezmoi's back
-  (DEC-13). Settled with the maintainer; dropping the setting until a view
-  computes its own diffs, or keeping it with no effect, were the
-  alternatives.
-- Bodies are cached per row until the next refresh (DEC-6); a failed body
-  read stays in the pane and the session log, since the log line belongs to
-  refreshes and writes.
+  (DEC-13). Dropping the setting until a view computes its own diffs, or
+  keeping it with no effect, were the alternatives.
 - `R` re-reads the body unmasked instead of keeping the clear text beside
   the masked one, so nothing unmasked outlives the pane (DEC-17, DEC-30).
-
-*Amended 2026-10 (#38):* a failed body read isn't kept. Moving back to the
-row (or back to that body with `t`) reads it again, and a second failure
-is logged again. A failure is usually transient (a lock, a moved file), and
-a kept one would show a stale error until `g`; a re-read costs one chezmoi
-call and logs nothing when it succeeds.
 
 *Where:* `docs/spec.md` §6 (Drift), §9.
 
 ## DEC-35: How Drift actions run in the TUI (2026-10)
 
-The write path (DEC-8, DEC-27 to DEC-29) settled what runs; these are the
-TUI's choices around it, written into `docs/spec.md` §6 (Actions in the
-TUI).
-
-- Key availability comes from `ops.eligibility`, the rule the plans use,
-  so a key is never shown for a write the plan would refuse whole.
-- A blocked plan always opens the modal, interactive ones included: DEC-4
-  drops the modal for edit and merge because there is nothing to preview,
-  but the stray files still need showing, and a log line can't hold them.
-- The modal shows one entry's diff at a time, chosen with `j`/`k`; that is
-  the "expandable diffs" of DEC-8 without a second toggle key.
-- The selection is cleared after any execution attempt: a selection kept
-  across the refresh would invite running the next action on rows that
-  were just changed.
-- Result lines share their form and code with `cheztui edit` and `add`, so
-  the CLI and the TUI can't word a commit differently.
-- `d` is a read run in the terminal, not a write: it needs no pre-flight
-  and works under `-n`.
-
-*Amended 2026-10:* the edges the actions left open.
-
-- The refresh after a write leaves the result on the log line. DEC-33's
-  amendment empties the log line after a successful read, which would wipe
-  the result a moment after it appears; the result is what needs reading,
-  and a failed or cancelled refresh still replaces it.
-- After every execution, whatever ran, the selection is cleared and the
-  view refreshes, rather than only when a command was attempted: a refusal
-  at execution means the tree changed under the preview, and the rows on
-  screen are then the ones most likely to be stale.
-- `esc` in a confirmable preview logs `preview cancelled`, as cancelling the
-  preparation does, since every cancellation is logged (DEC-33). A blocked
-  plan's reason and stray files are logged when its modal opens, so they
-  outlive the modal rather than depending on how it is closed.
-- While a write is prepared or runs, `g` doesn't work: the write's own
-  refresh follows, and a read racing chezmoi's write could show a half
-  state. `esc` cancels a preparation before a read, since the preparation
-  is what the user just started.
-- Preview entry lines put the direction before the target, as the Drift
-  rows do, so the two lists read the same way.
-
-*Where:* `docs/spec.md` §4 (Log line), §6 (Drift).
+Retired 2026-12: an implementation detail; the code and its tests record it.
 
 ## DEC-36: The preview's and the result's small edges (2026-10)
 
-Building the Drift actions (#42) met four edges spec §6 *Actions in the
-TUI* left open; these are the choices, written into it.
-
-- While a confirmable preview is open the log line is empty: the
-  preparation it said `preparing…` for has ended, and nothing has run.
-  A blocked plan's line stays, since it is the reason (DEC-35).
-- An entry whose dry run printed nothing shows `(no diff)`, as the detail
-  does, and `(no preview)` stays for an entry with no dry run (a merge, an
-  excluded row). The two mean different things: chezmoi was asked and had
-  nothing to say, or wasn't asked.
-- With nothing ticked, `nothing ticked` takes `enter Run`'s place at the
-  start of the footer, so the footer never offers a key that does nothing.
-- A failed command whose stderr is empty is logged with its short error
-  as the diagnostic, as a failed read is (spec §5 Diagnostics' `chezmoi
-  <action> exited <code>`), so every failure entry has a body.
-
-*Where:* `docs/spec.md` §6 (Drift, *Actions in the TUI*).
+Retired 2026-12: an implementation detail; the code and its tests record it.
 
 ## DEC-37: How watching refreshes the TUI (2026-10)
 
-Spec §5 *Refresh* and §10 named what is watched and that a write's own
-events are dropped; building it needs the edges those lines left open.
-These are the choices, written into §5 *Watching in the TUI*.
-
-- A watch refresh is quiet: it doesn't say `reading chezmoi…`, and a
-  success leaves the log line as it was. The user didn't ask for it, and
-  saving a file elsewhere shouldn't wipe a result or an error still worth
-  reading, as DEC-35 keeps a write's result through its own refresh. A
-  failure or cancellation still replaces the line, so a broken read is
-  never hidden.
+- A watch refresh is quiet: a success leaves the log line as it was. The
+  user didn't ask for it, and saving a file elsewhere shouldn't wipe a
+  result or an error still worth reading. A failure still replaces the line,
+  so a broken read is never hidden.
 - A watch refresh never cancels a read: one that falls due mid-read waits
   and runs once after it, since the running read may have read the file
   before it changed.
-- The watch set needs every managed target, and the Drift read reads
-  `managed` only when something drifted, so an in-sync view, the one
-  waiting for the next change, would have no targets to watch. The TUI's
-  read adds `managed --exclude=scripts` while watching is on; the source
-  dir comes from the header's `dump-config`.
 - A write pauses watching from execution until its refresh ends, rather
   than filtering the write's events out after the debounce: the debounce
-  would deliver them after the refresh, as a second one. While a write is
-  only being prepared nothing has written, so a refresh that falls due
-  waits and runs if the write never executes, and the view isn't left
-  stale by a cancelled preview.
-- Paths are compared with their parent dirs resolved: macOS reports
-  `/private/var/…` for a dir watched as `/var/…`, and resolving the
-  target itself would lose a managed symlink.
-- `refresh.*` take effect at once from the settings screen: a watcher
-  left running after `watch = false` would read as a broken setting.
+  would deliver them after the refresh, as a second one.
 
-*Where:* `docs/spec.md` §4 (Log line), §5 (Refresh), §9, §10.
+*Where:* `docs/spec.md` §5 (Refresh), §9, §10.
 
 ## DEC-38: Edges of watching found while building it (2026-10)
 
-Added 2026-10-13 in #48. Two cases spec §5 *Watching in the TUI* left
-open.
-
-- `esc` on a read also drops a watch refresh waiting for that read to
-  end. The user chose to stop reading; starting a read the moment they
-  cancel one would undo that. The watcher keeps running, so the next
-  change, or `g`, reads again.
-- The source dir is resolved whole (`os.path.realpath`), not by its
-  parent alone as targets are. A path under it is compared with its
-  parent resolved, which resolves through a symlinked source dir; a
-  source dir compared by its link name would then never contain it, and
-  no source change would count.
-
-*Where:* `docs/spec.md` §5 (Watching in the TUI); `src/cheztui/watch.py`,
-`src/cheztui/tui/app.py`.
+Retired 2026-12: an implementation detail; the code and its tests record it.
 
 ## DEC-39: What the agent skill tells agents to do (2026-10)
 
-Added 2026-10-14. `skills/cheztui/SKILL.md` runs unattended, in an agent
+`skills/cheztui/SKILL.md` runs unattended, in an agent
 that will reach for any flag that makes a refusal go away. cheztui's
 refusals are its safety, so the skill says what each one asks of the agent
 rather than how to get past it:
@@ -727,22 +566,4 @@ instead of misleading an agent.
 
 ## DEC-40: Diff lines end at `\n` alone (2026-10)
 
-Added 2026-10-20. Python's `str.splitlines()` also breaks at `\r`, form
-feed, `\v`, `\x1c`–`\x1e`, `\x85`, U+2028 and U+2029. git ends a diff line
-at `\n` only, so code that splits a diff, or the texts it diffs, with
-`splitlines()` sees lines git doesn't:
-
-- `cheztui edit`'s diff (spec §8, *The diff*) put a `\ No newline at end
-  of file` marker in the middle of the file and numbered its hunks
-  differently from git, so `patch` couldn't apply it (#27).
-- The masker (spec §5, *Secrets*) read the piece after such a character as
-  a line outside the hunk and passed it through, so a whole-masked diff
-  showed it in clear (#55).
-
-Everything that reads or writes a diff splits at `\n` alone, keeping the
-ending, as `ops.cut_context` already did. Body masking keeps
-`splitlines()`: there every piece is masked as a line, and no count
-depends on it.
-
-*Where:* `docs/spec.md` §5 (Secrets, Diffs), §8 (The diff);
-`src/cheztui/edit.py`, `src/cheztui/secrets.py`.
+Retired 2026-12: an implementation detail; the code and its tests record it.
