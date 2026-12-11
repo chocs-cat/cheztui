@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from textual.binding import Binding
+from textual.binding import Binding, BindingType
 
 
 @dataclass(frozen=True)
@@ -73,6 +73,6 @@ GLOBAL: tuple[Key, ...] = (
 )
 
 
-def bindings(keys: Iterable[Key]) -> list[Binding]:
+def bindings(keys: Iterable[Key]) -> list[BindingType]:
     """Textual bindings for `keys`, hidden from Textual's own footer: the key bar is ours."""
     return [Binding(key, action, show=False) for k in keys for key, action in k.bindings]
