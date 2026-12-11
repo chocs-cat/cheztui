@@ -74,7 +74,8 @@ def test_every_command_line_parses(line):
     try:
         cli.build_parser().parse_args(argv(line))
     except SystemExit as e:
-        pytest.fail(f"{line!r} doesn't parse (exit {e.code})")
+        # ty can't read pytest 9.2's skip/fail signatures yet (__call__ typed as a TypeVar).
+        pytest.fail(f"{line!r} doesn't parse (exit {e.code})")  # ty: ignore[invalid-argument-type]
 
 
 def test_argv_cuts_at_a_heredoc():
