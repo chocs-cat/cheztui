@@ -266,7 +266,7 @@ def setup_age(scratch):
         scratch.run("age-keygen", "-o", str(identity))
     except subprocess.CalledProcessError:
         # ty can't read pytest 9.2's skip/fail signatures yet (__call__ typed as a TypeVar).
-        pytest.skip("chezmoi has no builtin age-keygen")  # ty: ignore[too-many-positional-arguments]
+        pytest.skip("chezmoi has no builtin age-keygen")  # ty: ignore[invalid-argument-type, too-many-positional-arguments]
     recipient = next(
         line.split(": ", 1)[1]
         for line in identity.read_text().splitlines()
