@@ -67,7 +67,7 @@ flags go before the command and are passed to every chezmoi call:
 `-n/--dry-run`, `--chezmoi-config PATH`, `--source PATH`,
 `--destination PATH`. Exit codes: `0` ok, `1` refused, failed or not verified, `2` usage or
 config error, `3` chezmoi missing, too old (cheztui needs 2.60 or later) or
-failing, or git failing in chezmoi's source repo.
+failing, or, for `edit` and `add`, git failing in chezmoi's source repo.
 
 ### The TUI
 
