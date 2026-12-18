@@ -80,6 +80,8 @@ jobs:
         run: |
           set -euo pipefail
           brew tap chocs-cat/tap
+          # Homebrew won't load a formula from a tap it hasn't been told to trust.
+          brew trust --tap chocs-cat/tap
           brew audit --strict chocs-cat/tap/cheztui
           brew install chocs-cat/tap/cheztui
           test "$(cheztui --version)" = "cheztui $VERSION"
