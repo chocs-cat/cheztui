@@ -24,11 +24,14 @@ of two ways; either gives you the `cheztui` command.
 ### Homebrew
 
 ```sh
+brew tap chocs-cat/tap
+brew trust --tap chocs-cat/tap
 brew install chocs-cat/tap/cheztui
 ```
 
 The formula lives in the `chocs-cat/tap` tap and brings its own Python and
-chezmoi.
+chezmoi. Recent Homebrew refuses formulae from a tap you haven't trusted,
+hence `brew trust`.
 
 ### PyPI
 
