@@ -157,7 +157,7 @@ content: it puts their secrets into this transcript.
 | 0 | done, or a dry run, or skipped (`skipped: true`) |
 | 1 | refused, or the write failed or didn't verify |
 | 2 | usage or config error |
-| 3 | chezmoi is missing, older than 2.60, or failing |
+| 3 | chezmoi is missing, older than 2.60, or failing, or git failed in the source repo: nothing was written, so stop and tell the user |
 
 `edit --json` gives `{target, source, template, encrypted, skipped, diff,
 commit, pushed, verified}`; `add --json` the same without `skipped`, and

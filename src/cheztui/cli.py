@@ -11,7 +11,7 @@ Global flags go before the command: -n/--dry-run, --chezmoi-config PATH,
 
 Exit codes: 0 ok, 1 some target failed or was refused (for verify: not
 verified), 2 usage/config error, 3 chezmoi missing or broken, or a chezmoi
-read failed (DEC-25).
+read failed (DEC-25), or a git read in edit's or add's pre-flight (DEC-41).
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from pathlib import Path
 from cheztui import __version__, config, ops
 from cheztui.chezmoi import Chezmoi, ChezmoiError
 from cheztui.edit import SpecError, parse_spec
+from cheztui.git import GitError
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_CHEZMOI = 0, 1, 2, 3
 
@@ -290,7 +291,8 @@ async def _write(args: argparse.Namespace) -> int:
                 dry_run=args.command_dry_run,
                 reveal=args.reveal,
             )
-    except ChezmoiError as e:
+    except (ChezmoiError, GitError) as e:
+        # A failed chezmoi or git read exits 3, nothing on stdout (spec §7; DEC-25, DEC-41).
         _error(ops.failure_message(e))
         return EXIT_CHEZMOI
     return _script_output(result, args.json, args.command)

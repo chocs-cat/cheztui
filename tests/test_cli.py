@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -283,6 +284,43 @@ def test_failed_read_exits_3_with_chezmoi_last_line(scratch: Scratch, capsys, co
     assert err.startswith("cheztui: chezmoi exited 1: ")
     assert "nope" in err
     assert err.count("\n") == 1
+
+
+@requires_chezmoi
+@pytest.mark.parametrize("command", ["edit", "add"])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_failed_git_read_exits_3_and_writes_nothing(scratch: Scratch, capsys, command, as_json):
+    """A pre-flight that can't read git couldn't look; it didn't refuse (DEC-41)."""
+    (scratch.home / ".managed").write_text("a\n")
+    (scratch.home / ".new").write_text("a\n")
+    scratch.run("add", str(scratch.home / ".managed"))
+    shutil.rmtree(scratch.source / ".git")
+    before = sorted(p.name for p in scratch.source.iterdir())
+    ops = scratch.root / "ops.json"
+    ops.write_text('[{"op": "append", "text": "b\\n"}]')
+    args = (
+        ["edit", str(scratch.home / ".managed"), "--ops", str(ops)]
+        if command == "edit"
+        else ["add", str(scratch.home / ".new")]
+    )
+    code, out, err = run(scratch, capsys, *args, *(["--json"] if as_json else []))
+    assert (code, out) == (3, "")
+    assert err.startswith("cheztui: git exited 128")
+    assert err.count("\n") == 1
+    assert sorted(p.name for p in scratch.source.iterdir()) == before
+
+
+@requires_chezmoi
+def test_missing_git_exits_3(scratch: Scratch, capsys, monkeypatch):
+    (scratch.home / ".new").write_text("a\n")
+    bin_dir = scratch.root / "bin"
+    bin_dir.mkdir()
+    chezmoi = shutil.which("chezmoi")
+    assert chezmoi is not None
+    (bin_dir / "chezmoi").symlink_to(chezmoi)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    code, out, err = run(scratch, capsys, "add", str(scratch.home / ".new"), "--json")
+    assert (code, out, err) == (3, "", "cheztui: git not found\n")
 
 
 @pytest.mark.parametrize(

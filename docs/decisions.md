@@ -567,3 +567,17 @@ instead of misleading an agent.
 ## DEC-40: Diff lines end at `\n` alone (2026-10)
 
 Retired 2026-12: an implementation detail; the code and its tests record it.
+
+## DEC-41: A failed git read in a scripted write's pre-flight exits 3 (2026-12)
+
+When `cheztui edit` or `cheztui add` can't read git in chezmoi's working tree
+(git isn't installed, or the working tree isn't a repository), the CLI exits 3
+and prints `cheztui: <message>` on stderr, nothing on stdout, with or without
+`--json`. This extends DEC-25 from chezmoi to git: the same pre-flight already
+exits 3 when its chezmoi read fails, and exit 1 tells an agent to change its
+request, which can't help here. The alternative was keeping the exit-1
+refusal (`pre-flight failed: …`) the commands shipped with; it was a working
+contract, but it read "couldn't look" as "refused". The message is git's exit
+code and last stderr line, masked whole (DEC-30), or `git not found`.
+
+*Where:* `docs/spec.md` §7, §8 (Command); `skills/cheztui/SKILL.md`.
