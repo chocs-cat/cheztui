@@ -886,9 +886,8 @@ class WriteOps:
                     f"{name} has drifted ({status[0].columns}); applying would overwrite it. "
                     "Resolve it first, or pass --allow-drift"
                 )
-            pf = await self._script_preflight()
-            if isinstance(pf, Refusal):
-                return pf
+            # A git failure raises: cheztui couldn't look, it didn't refuse (DEC-41).
+            pf = await self.preflight()
             if pf.edit_command:
                 return Refusal(
                     f"chezmoi's edit.command is set ({pf.edit_command}), so chezmoi won't run "
@@ -990,12 +989,6 @@ class WriteOps:
                 raise
             return {}
 
-    async def _script_preflight(self) -> Preflight | Refusal:
-        try:
-            return await self.preflight()
-        except GitError as e:
-            return Refusal(f"pre-flight failed: {e}")
-
     async def _edit_bytes(self, source: Path, encrypted: bool) -> bytes:
         return await sanitized(
             self.chezmoi.decrypt(source) if encrypted else self.chezmoi.source_bytes(source),
@@ -1046,9 +1039,8 @@ class WriteOps:
                 ):
                     return Refusal(f"{name} contains managed entries; use cheztui edit on them")
                 return Refusal(f"{name} is already managed; use cheztui edit")
-            pf = await self._script_preflight()
-            if isinstance(pf, Refusal):
-                return pf
+            # A git failure raises: cheztui couldn't look, it didn't refuse (DEC-41).
+            pf = await self.preflight()
             if pf.blocked:
                 return Refusal("the source tree has uncommitted changes", pf.stray)
             masker = self.masker(pf)

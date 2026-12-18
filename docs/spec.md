@@ -521,7 +521,8 @@ What a new machine would get.
 `cheztui` with no arguments opens the TUI. Every read command takes
 `--json` (result on stdout, progress on stderr). Exit codes: `0` ok,
 `1` some target failed / refused, `2` usage or config error, `3` chezmoi
-missing or broken, or a chezmoi read failed (DEC-25).
+missing or broken, or a chezmoi read failed (DEC-25), or, for `edit` and
+`add`, a git read in the pre-flight failed (DEC-41).
 
 With no arguments on a terminal, cheztui loads its config first; a config
 error, or a `ui.theme` Textual doesn't know (`<path>: ui.theme '<name>' is
@@ -531,10 +532,10 @@ makes, and the TUI checks the chezmoi version itself (§5, Reads in the TUI).
 Without a terminal it prints the help.
 
 Every command loads cheztui's config (§9) first, then checks the chezmoi
-version (DEC-21). A config error (exit 2) or a chezmoi error (exit 3) prints
-`cheztui: <message>` on stderr and nothing on stdout, with or without
-`--json`; for a failed chezmoi command the message ends with chezmoi's last
-error line.
+version (DEC-21). A config error (exit 2) or a chezmoi or git error (exit 3)
+prints `cheztui: <message>` on stderr and nothing on stdout, with or without
+`--json`; for a failed chezmoi or git command the message ends with its last
+error line, masked as §5's diagnostics are.
 
 | Command | Purpose |
 |---|---|
@@ -620,8 +621,9 @@ It runs as one procedure, refusing at the first step that fails:
    applying would clobber the target. `--allow-drift` overrides, and passes
    `--force` so the apply overwrites the target's change.
 4. **Pre-flight.** The write path's pre-flight (§5); a dirty tree that blocks
-   is a refusal listing the stray files, and so is a pre-flight that fails.
-   Also refuse if chezmoi's
+   is a refusal listing the stray files. A pre-flight that can't read git
+   (git missing, or no repository) exits 3 like a failed chezmoi read
+   (DEC-41). Also refuse if chezmoi's
    `edit.command` is set: chezmoi then runs that editor and ignores `$EDITOR`,
    so step 7 can't hand the change over (DEC-31).
 5. **Apply ops** to the source text in memory; on any failure, exit 1 having
