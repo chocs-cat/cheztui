@@ -174,8 +174,8 @@ the code site and in the doc that carries the rule.
 - **Release branch:** same as the integration branch.
 - **Gate:** `make check`, which runs ruff check, ruff format check, ty and
   pytest. It passes before every unit commit and push. CI runs these same
-  targets, on Linux and macOS with Python 3.11 to 3.13, plus a packaging
-  check that stays CI-only.
+  targets, on Linux with Python 3.11 to 3.13 and on macOS with Python 3.13,
+  plus a packaging check that stays CI-only.
 - **Gate budget:** 6 minutes. A change that pushes the gate past it makes its
   tests cheaper first.
 - **CI:** `.github/workflows/ci.yml` runs the gate on pull requests, including
