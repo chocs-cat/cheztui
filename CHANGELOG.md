@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/chocs-cat/cheztui/compare/v0.1.1...v0.1.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **cli:** exit 3 when edit or add can't read git ([#70](https://github.com/chocs-cat/cheztui/issues/70)) ([499f6b4](https://github.com/chocs-cat/cheztui/commit/499f6b401ef1b6756d0afff8a71a394275c002c3)), refs [#30](https://github.com/chocs-cat/cheztui/issues/30)
+
 ## [0.1.1](https://github.com/chocs-cat/cheztui/compare/v0.1.0...v0.1.1) (2026-10-20)
 
 
