@@ -6,7 +6,7 @@ source = "https://github.com/johnfoland/repokit"
 
 # The highest entry in repokit's MIGRATIONS.md this repo has been reviewed
 # against.
-level = 5
+level = 7
 
 # Entries (by number) at or below `level` the owner put off. Later runs offer
 # them again.
@@ -18,8 +18,50 @@ deferred = []
 
 [repokit]
 # Optional pieces and settings the repo has, from: check, ci, dependabot,
-# release-please, roadmap, protection.
+# release-please, hand-cut, roadmap, protection.
 pieces = ["check", "ci", "dependabot", "release-please", "roadmap", "protection"]
 
 # Pieces (by name) the owner turned down, with the reason.
 [repokit.declined]
+
+# GitHub settings (by API name, as allow_merge_commit = "…") the owner keeps
+# different from repokit's defaults, with the reason. repokit changes only
+# its own fields and doesn't offer to reset these.
+[repokit.kept]
+
+# The check matrix: every place the check command runs. This table is the
+# source of truth; repokit writes the jobs in .github/workflows/ci.yml from it
+# and puts back a matrix edited there by hand. Keep it small: each job past
+# the first needs a reason, and later update runs ask whether it still holds.
+[repokit.ci]
+supports = "python >=3.11"
+
+# The tests, on the oldest and newest supported Python.
+[[repokit.ci.job]]
+name = "test"
+system = "linux"
+versions = ["3.11", "3.15"]
+where = "github"
+reason = ""
+
+# The rest of `make check`: ruff and ty, whose target version is set in
+# pyproject.toml, so one run covers the range.
+[[repokit.ci.job]]
+name = "lint"
+system = "linux"
+where = "github"
+reason = "ruff and ty give the same answer on every Python, so they run once, outside the test matrix"
+
+[[repokit.ci.job]]
+name = "package"
+system = "linux"
+where = "github"
+reason = "installs the built wheel and sdist, which the tests, run from the source tree, can't check"
+
+# `make check` in the maintainer's checkout, on that checkout's Python.
+[[repokit.ci.job]]
+name = "check"
+system = "macos"
+versions = ["3.12"]
+where = "local"
+reason = "file watching behaves differently on macOS (#63, #65); the maintainer runs it before every push"

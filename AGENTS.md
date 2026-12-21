@@ -70,9 +70,10 @@ link the issues they come from. Keep the issues current:
   squash-merged, so the title is the commit release-please reads. Unit
   commits on a chunk branch keep their relay titles (`P0001-C03-a: …`) and
   never reach `master` on their own.
-- Don't edit versions or `CHANGELOG.md`; release-please owns them. Merging
-  a release PR publishes to PyPI and the Homebrew tap, so that is the
-  maintainer's call. To force a version, add a `Release-As: X.Y.Z` footer.
+- CI runs what `make check` runs, on Linux with Python 3.11 and 3.15, plus a
+  packaging check; macOS is checked by running `make check` there before
+  every push. Change the matrix in `[repokit.ci]` in `.agents/repokit.toml`,
+  and keep it small: a job needs a reason there.
 - `master` only merges once **CI passed** is green; don't bypass it (no
   `gh pr merge --admin`).
 - Keep README.md, CONTRIBUTING.md, `skills/cheztui/SKILL.md`, the TUI's help
@@ -80,6 +81,18 @@ link the issues they come from. Keep the issues current:
 - Put behaviour in `ops.py`; the CLI and the TUI both call it.
 - Every chezmoi call goes through `chezmoi.py`, and every write through the
   one write path (DEC-8, DEC-13).
+
+## Releases
+
+Releases are automated with release-please, from Conventional Commits. To
+cut one, use repokit's release skill (`repokit:release`): it reviews the
+release pull request against its commits, merges it on the maintainer's
+go-ahead, and verifies what that publishes. CONTRIBUTING.md's *Releasing*
+describes the machinery.
+
+- Don't edit versions or `CHANGELOG.md`; release-please owns them. Merging
+  a release PR publishes to PyPI and the Homebrew tap, so that is the
+  maintainer's call. To force a version, add a `Release-As: X.Y.Z` footer.
 
 ## Live chezmoi: rules
 
@@ -135,8 +148,6 @@ plugin's skills (`/relay:<skill>` in Claude Code, `$relay:<skill>` in Codex):
   and draft pull request, then hands it back for review.
 - `relay:review` reviews the chunk in flight, records the review, and either
   sends it back for rework or merges it.
-- `relay:release` cuts a version by reviewing and merging release-please's
-  release pull request. It is only ever run on purpose, never by `relay:go`.
 
 Code reaches the integration branch only through a chunk or fix pull
 request, so every change gets tests and a CI run. The status file is the
@@ -174,8 +185,8 @@ the code site and in the doc that carries the rule.
 - **Release branch:** same as the integration branch.
 - **Gate:** `make check`, which runs ruff check, ruff format check, ty and
   pytest. It passes before every unit commit and push. CI runs these same
-  targets, on Linux with Python 3.11 to 3.13 and on macOS with Python 3.13,
-  plus a packaging check that stays CI-only.
+  targets on Linux with Python 3.11 and 3.15, plus a packaging check that
+  stays CI-only; macOS is covered by the local runs.
 - **Gate budget:** 6 minutes. A change that pushes the gate past it makes its
   tests cheaper first.
 - **CI:** `.github/workflows/ci.yml` runs the gate on pull requests, including
@@ -183,7 +194,7 @@ the code site and in the doc that carries the rule.
   read (`SKIP` in the workflow lists them); pushes to
   `master` run it too. The required check is **CI passed**;
   **conventional commit titles** checks the pull request title.
-- **Releases:** release-please, as CONTRIBUTING.md's *Releasing* describes: a
+- **Releases:** release-please, as the *Releases* section describes: a
   chunk pull request's title is a Conventional Commit for the chunk's
   user-visible effect, and nobody edits the changelog by hand. Unit commits on
   a chunk branch keep their relay titles; only the squash commit reaches
