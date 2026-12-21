@@ -863,7 +863,8 @@ src/cheztui/
 - **Skill:** `tests/test_skill.py` parses every `cheztui` line in the skill's
   `sh` blocks with the CLI's parser, and runs the skill's flow in the scratch
   setup, checking §7's and §8's shapes and exit codes.
-- **CI:** macOS and Linux. The test job installs chezmoi at the floor version
+- **CI:** Linux; macOS is checked by local runs before each push (DEC-24).
+  The test job installs chezmoi at the floor version
   (DEC-21), so integration tests run in CI against the oldest chezmoi cheztui
   supports, while a maintainer's machine runs them against a current one
   (DEC-24). A pull request that only touches files no check reads (the

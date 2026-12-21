@@ -343,11 +343,15 @@ the keys `git.autocommit` and `git.autopush`.
 
 The integration tests skip when `chezmoi` isn't installed, and CI's runners
 don't have it, so they would never run there. The test job installs chezmoi
-at the floor version from DEC-21 (2.60.0) on Linux and macOS. CI then proves
+at the floor version from DEC-21 (2.60.0), on Linux. CI then proves
 the floor is real, and a maintainer's machine, which runs a current chezmoi,
 covers the newest release. Installing the latest in CI instead would leave
 the floor untested; the parsers' recorded fixtures cover one fixed version
 either way.
+
+Changed 2026-12: CI no longer runs the tests on macOS, because its runners
+are slow to get and the maintainer runs `make check` on a Mac before every
+push. The floor is therefore proven on Linux only.
 
 *Where:* `docs/spec.md` §11; `.github/workflows/ci.yml`.
 
