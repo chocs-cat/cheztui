@@ -34,10 +34,7 @@ at a time.
 ## Roadmap: GitHub Issues
 
 The roadmap is the issue list on `chocs-cat/cheztui`, grouped into the
-milestones `v0.1` to `v0.5` from `docs/spec.md` §12. Ideas, bugs and
-follow-ups are issues. The design and delivery plan for anything bigger than
-one chunk live in a relay project file, and each chunk in its brief; both
-link the issues they come from. Keep the issues current:
+milestones `v0.1` to `v0.5` from `docs/spec.md` §12. Keep it current:
 
 - **File ideas as issues, don't just mention them.** When you or the user
   come up with a feature, a follow-up, a bug or a loose end you won't handle
@@ -57,19 +54,14 @@ link the issues they come from. Keep the issues current:
 
 ## Workflow
 
-- **One branch and pull request per change.** Code changes arrive through
-  relay chunks, each on a `chunk/<id>` branch with its own pull request, or
-  as a `relay:quick` change on a `quick/<slug>` branch (a risky one uses
-  `chunk/<id>`); planning changes (docs, decisions, AGENTS.md) go on
-  `plan/<slug>` branches. Don't commit to `master`; release-please is the
-  only thing that does.
-- Conventional Commits for PR titles (CI checks them): `feat:`, `fix:`,
-  `perf:`, `docs:`, `refactor:`, `test:`, `ci:`, `build:`, `chore:`, with a
-  scope where useful (`fix(tui): …`). The type decides the version bump and
-  the changelog entry, so choose it for the user-visible effect. PRs are
-  squash-merged, so the title is the commit release-please reads. Unit
-  commits on a chunk branch keep their relay titles (`P0001-C03-a: …`) and
-  never reach `master` on their own.
+- **One branch and pull request per change.** Don't commit to `master`;
+  release-please is the only thing that does.
+- Conventional Commits for commit messages *and* PR titles (CI checks
+  titles): `feat:`, `fix:`, `perf:`, `docs:`, `refactor:`, `test:`, `ci:`,
+  `build:`, `chore:`, with a scope where useful (`fix(tui): …`). The type
+  decides the version bump and the changelog entry, so choose it for the
+  user-visible effect. PRs are squash-merged, so the title is the commit
+  release-please reads.
 - CI runs what `make check` runs, on Linux with Python 3.11 and 3.15, plus a
   packaging check; macOS is checked by running `make check` there before
   every push. Change the matrix in `[repokit.ci]` in `.agents/repokit.toml`,
@@ -149,7 +141,35 @@ plugin's skills (`/relay:<skill>` in Claude Code, `$relay:<skill>` in Codex):
 - `relay:review` reviews the chunk in flight, records the review, and either
   sends it back for rework or merges it.
 
-Code reaches the integration branch only through a chunk or fix pull
+Releases are not cut by the relay: the tool the *Releases* section names
+cuts them. relay tells the release system from the repository: a
+`release-please-config.json` at the root means release-please; otherwise a
+*Releases* section means hand-cut releases from the changelog; otherwise
+none. When something is releasable and no chunk is in flight, `relay:go`
+offers a release and, on a yes, follows the *Releases* section.
+
+When AGENTS.md has a *Roadmap: GitHub Issues* section, relay follows it, and
+issues are on: ideas, bugs, and follow-ups are issues. Follow-ups are
+filed as that section says, without asking first, related ones grouped into
+one. The design and delivery plan for anything bigger than
+one chunk live in a project file, and each chunk in its brief, both linking
+the issues they come from; a project, fix, or maintenance chunk may start from
+an issue, and the pull request that finishes it closes it. Without that
+section, follow-ups live in the status file.
+
+When AGENTS.md has a *Workflow* section, its branch and pull request rules
+apply to relay's work as written. Either way, a chunk, a `relay:quick` change,
+and a planning change (doc fixes, decision-log entries) are each one change,
+on its own branch (`chunk/<id>`, `quick/<slug>`, `plan/<slug>`) and pull
+request into the integration branch.
+Pull requests squash-merge, so the pull request title becomes the one commit
+that reaches the integration branch, and it follows the repository's
+commit-message rules (Conventional Commits, where the *Releases* section asks
+for them). Unit commits on a chunk branch are exempt from those rules: they
+keep relay titles (`P0002-C03-a: …`) and never reach the integration branch
+on their own.
+
+Code reaches the integration branch only through a chunk or quick pull
 request, so every change gets tests and a CI run. The status file is the
 handoff between sessions: run each step in a fresh session. Every step ends
 with a few plain lines for the maintainer (what changed, what is worth
@@ -183,25 +203,10 @@ the code site and in the doc that carries the rule.
 - **Integration branch:** `master`. Chunk and planning pull requests
   squash-merge here.
 - **Release branch:** same as the integration branch.
-- **Gate:** `make check`, which runs ruff check, ruff format check, ty and
-  pytest. It passes before every unit commit and push. CI runs these same
-  targets on Linux with Python 3.11 and 3.15, plus a packaging check that
-  stays CI-only; macOS is covered by the local runs.
+- **Gate:** the command AGENTS.md's *Commands* section gives for running
+  every check. It passes before every unit commit and push.
 - **Gate budget:** 6 minutes. A change that pushes the gate past it makes its
   tests cheaper first.
-- **CI:** `.github/workflows/ci.yml` runs the gate on pull requests, including
-  drafts, and skips it for one that only touches files the gate doesn't
-  read (`SKIP` in the workflow lists them); pushes to
-  `master` run it too. The required check is **CI passed**;
-  **conventional commit titles** checks the pull request title.
-- **Releases:** release-please, as the *Releases* section describes: a
-  chunk pull request's title is a Conventional Commit for the chunk's
-  user-visible effect, and nobody edits the changelog by hand. Unit commits on
-  a chunk branch keep their relay titles; only the squash commit reaches
-  `master`, titled without the chunk ID.
-- **Issues:** GitHub Issues, as *Roadmap* describes: review follow-ups and
-  ideas are filed as issues, a project or maintenance chunk may start from
-  one, and the pull request that finishes it closes it.
 - **Risky changes:** stored data, job handling, anything that could interrupt
   or lose work in progress, security, and release machinery, plus writes to
   the user's dotfiles (the write path, `cheztui edit` and `cheztui add`),
@@ -233,3 +238,7 @@ the code site and in the doc that carries the rule.
     filed carry no private paths, hostnames, dotfile contents or personal
     details.
 - **Environment:** none beyond `uv sync`.
+- **Repository settings:** relay needs squash merges and force-push blocked on
+  `chunk/**` (a ruleset enforces it). Keep them when changing the
+  repository's settings. Never force-push a chunk branch, whether or not
+  GitHub enforces it.

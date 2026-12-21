@@ -6,7 +6,7 @@ source = "https://github.com/johnfoland/relay"
 
 # The highest entry in relay:update's MIGRATIONS.md this repository has been
 # reviewed against.
-level = 6
+level = 13
 
 # Entries (by number) at or below `level` the maintainer put off; later runs
 # offer them again.
