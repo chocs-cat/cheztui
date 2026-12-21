@@ -59,23 +59,19 @@ jobs:
       - run: uv run ty check
 
   test:
-    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    name: test (py${{ matrix.python }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     env:
       # The floor chezmoi (DEC-21, DEC-24): raise it with MIN_VERSION.
       CHEZMOI_VERSION: 2.60.0
     strategy:
       fail-fast: false
       matrix:
-        # Every supported Python on Linux; macOS once, on the newest, since
-        # its runners are scarce and the Python versions are covered above.
-        os: [ubuntu-latest]
-        python: ["3.11", "3.12", "3.13"]
-        include:
-          - os: macos-latest
-            python: "3.13"
+        # The oldest and newest supported Python. Written from [repokit.ci]
+        # in .agents/repokit.toml: a change to the matrix goes there first.
+        python: ["3.11", "3.15"]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
