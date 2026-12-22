@@ -20,9 +20,15 @@ from tests.fake_chezmoi import FakeChezmoi
 from tests.fake_write import is_write
 from tests.test_tui_actions import Terminal, settled, statuses, until_modal
 from tests.test_tui_drift import move_to
-from tests.watching import Events, after_sentinel, eventually, quiet, ready, record_events
-
-DEBOUNCE = 100
+from tests.watching import (
+    DEBOUNCE,
+    Events,
+    after_sentinel,
+    eventually,
+    quiet,
+    ready,
+    record_events,
+)
 
 
 @pytest.fixture
