@@ -549,9 +549,14 @@ class WritePlan:
     @property
     def needs_confirmation(self) -> bool:
         """Apply-all always does, even with nothing ticked, so its rows can be
-        ticked; otherwise interactive-only plans open no modal (spec §6 The
-        preview modal, DEC-4)."""
-        return self.apply_all or any(not c.interactive for c in self.commands)
+        ticked; so does any other plan with a non-interactive action, even
+        with every row left out of it, so the preview names them. Only
+        interactive-only plans open no modal (spec §6 The preview modal, DEC-4)."""
+        return (
+            self.apply_all
+            or any(not c.interactive for c in self.commands)
+            or any(e.action not in INTERACTIVE for e in self.entries)
+        )
 
     @property
     def dry_run(self) -> bool:

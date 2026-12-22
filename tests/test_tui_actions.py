@@ -567,6 +567,31 @@ async def test_a_mixed_enter_runs_the_modal_then_the_merge(tmp_path, root):
         assert log_line(app) == "applied ~/.tool (no commit); merged ~/.both file (no commit)"
 
 
+async def test_a_target_deleted_after_the_key_is_named_in_the_preview(tmp_path, root):
+    # Eligible when `r` is pressed, not when the plan is prepared a moment later.
+    app, fake, _ = drift_app(root, tmp_path)
+    mine = root / "home" / ".mine"
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settled(pilot)
+        await select(pilot, ".mine")
+        release = fake.hold("dump-config")
+        await pilot.press("r")
+        await until(pilot, lambda: any(c[:1] == ("dump-config",) for c in fake.chezmoi_calls))
+        mine.unlink()
+        release.set()
+        modal = await until_modal(pilot)
+        assert [(e.target, e.excluded) for e in modal.plan.entries] == [(mine, "target deleted")]
+        assert footer(app) == "nothing to run  j/k Move  esc Cancel"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.screen is modal  # nothing to run: `enter` does nothing
+        await pilot.press("escape")
+        await settled(pilot)
+        assert logged(app) == ["preview cancelled"]
+        assert view(app).selected == {mine}
+        assert writes(fake) == []
+
+
 # --- Apply all (spec §6 Apply all; DEC-16) -----------------------------------------------
 
 

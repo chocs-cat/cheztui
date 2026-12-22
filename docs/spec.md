@@ -373,7 +373,9 @@ would run.
   confirmation.
 - **The preview modal** opens for every plan that isn't all interactive, for
   apply-all even with nothing ticked yet, and for any blocked plan, so the
-  stray files are always shown. Only `enter` runs the plan.
+  stray files are always shown. It also opens when every row was left out
+  (a target changed after the key was pressed), to give the reasons; `enter`
+  then does nothing. Only `enter` runs the plan.
 - **Interactive plans** (`e`, `m`, `M`, and `enter` when every fix is merge)
   open no modal unless blocked (DEC-4).
 - **Running.** `esc` doesn't cancel a write (§5).

@@ -25,6 +25,7 @@ NO_DIFF = "(no diff)"
 STRAY_WARNING = "warning: uncommitted files in the source tree:"
 BLOCKED = "✗ the source tree has uncommitted changes; commit or remove them first:"
 NOTHING_TICKED = "nothing ticked"
+NOTHING_TO_RUN = "nothing to run"  # every row was left out
 
 
 def entry_line(entry: WriteEntry, *, apply_all: bool) -> Content:
@@ -166,9 +167,9 @@ class PreviewModal(ModalScreen[WritePlan | None]):
                 ("j/k", "Move"),
                 ("esc", "Cancel"),
             ]
-        parts: list[Content | str] = (
-            [] if self.plan.commands or self.plan.blocked else [NOTHING_TICKED]
-        )
+        parts: list[Content | str] = []
+        if not self.plan.commands and not self.plan.blocked:
+            parts.append(NOTHING_TICKED if self.plan.apply_all else NOTHING_TO_RUN)
         for key, label in keys:
             if parts:
                 parts.append("  ")
@@ -211,7 +212,7 @@ class PreviewModal(ModalScreen[WritePlan | None]):
 
     def action_run(self) -> None:
         if self.plan.blocked or not self.plan.commands:
-            return  # nothing ticked: `enter` does nothing
+            return  # nothing ticked, or every row left out: `enter` does nothing
         self.dismiss(self.plan)
 
     def action_cancel(self) -> None:

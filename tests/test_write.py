@@ -357,7 +357,22 @@ async def test_all_excluded_has_no_command(home: Path):
     fake = FakeWrite(dest=home)
     plan = await fake.ops().prepare("re-add", [row(home / "a", source=None)])
     assert plan.commands == ()
+    assert plan.needs_confirmation  # the preview names the row left out
     assert fake.writes == []
+
+
+async def test_a_left_out_re_add_beside_a_merge_needs_confirmation(home: Path):
+    fake = FakeWrite(dest=home)
+    left_out = row(home / "a", "you", "re-add", columns="MM", source=False)
+    plan = await fake.ops().prepare_defaults([left_out, row(home / "x", "both", "merge")])
+    assert [c.action for c in plan.commands] == ["merge"]
+    assert plan.needs_confirmation
+
+
+async def test_an_all_excluded_merge_needs_no_confirmation(home: Path):
+    plan = await FakeWrite(dest=home).ops().prepare("merge", [row(home / "a", source=False)])
+    assert plan.commands == ()
+    assert not plan.needs_confirmation  # interactive only: no modal (DEC-4)
 
 
 async def test_defaults_group_apply_readd_merge_in_drift_order(home: Path):
