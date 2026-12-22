@@ -26,6 +26,12 @@ from cheztui import watch
 
 TIMEOUT = 15.0  # seconds; generous for macOS CI
 
+# The debounce the real watcher runs with. watchfiles holds each batch about
+# 50 ms, so when one change is split into two batches, the second must reach the
+# watcher within the debounce or it is a second refresh. 100 ms left a slow
+# runner too little room (#59, #74).
+DEBOUNCE = 300
+
 
 async def eventually(condition: Callable[[], bool], timeout: float = TIMEOUT) -> None:
     """Poll `condition` until it holds; fail after `timeout` seconds."""

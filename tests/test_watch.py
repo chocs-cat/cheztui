@@ -15,14 +15,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from watchfiles import Change
 
 from cheztui import ops, watch
 from cheztui.watch import Watcher, counts
 from tests.conftest import Scratch, requires_chezmoi
-from tests.watching import Events, after_sentinel, eventually, quiet, ready, record_events
-
-DEBOUNCE = 100
-
+from tests.watching import (
+    DEBOUNCE,
+    Events,
+    after_sentinel,
+    eventually,
+    quiet,
+    ready,
+    record_events,
+)
 
 # --- Which events count -------------------------------------------------------------
 
@@ -200,13 +206,25 @@ async def test_a_target_change_is_due_once(start: Start):
     assert r.due == 2, r.events.describe()
 
 
-async def test_a_burst_is_due_once(start: Start):
-    r = await start()
-    for n in range(5):
-        (r.home / ".zshrc").write_text(f"changed {n}\n")
-    await eventually(lambda: r.due >= 1)
-    await r.sentinel()
-    assert r.due == 2, r.events.describe()
+async def test_a_burst_is_due_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Scripted batches, not real writes: how watchfiles splits a burst depends on
+    # the runner's speed (#74). These arrive with no gap for the debounce to end in.
+    source, home, targets = layout(tmp_path)
+
+    async def burst(*paths, recursive: bool, **kwargs):
+        if not recursive:  # the targets' watch, not the source dir's
+            for _ in range(5):
+                yield {(Change.modified, str(home / ".zshrc"))}
+        await asyncio.Event().wait()  # then silence, until cancelled
+
+    monkeypatch.setattr(watch, "awatch", burst)
+    r = Running(Events(), source, home, targets)
+    try:
+        await eventually(lambda: r.due >= 1)
+        await quiet(r.count, DEBOUNCE)
+        assert r.due == 1
+    finally:
+        await r.stop()
 
 
 async def test_a_source_change_is_due(start: Start):
@@ -241,7 +259,7 @@ async def test_paused_drops_events_until_resumed(start: Start):
 
 
 async def test_pause_drops_a_wait_under_way(start: Start):
-    r = await start(debounce_ms=300)
+    r = await start()
     (r.home / ".zshrc").write_text("changed\n")
     await eventually(lambda: r.watcher._timer is not None)
     r.watcher.pause()
