@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+import shutil
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -626,6 +627,60 @@ async def test_forget_directory_includes_descendants(home: Path):
     off = plan.with_selection([home / "a", d / "sub" / "s"])
     assert [e.selected for e in off.entries] == [True, False, False, False, False]
     assert off.commands[0].targets == (home / "a",)
+
+
+async def test_forget_directory_leaves_externals_out(home: Path):
+    fake = FakeWrite(dest=home)
+    answer_previews(fake)
+    # `.d/deep/er` only holds an archive; `.d/ext` is a file external.
+    sourced = {"d": "dot_d", "d/plain": "dot_d/plain"}
+    holders = {"d/deep": None, "d/deep/er": "dot_d/deep/er"}
+    external = {
+        name: f"dot_d/{Path(name).name}"  # made up by chezmoi: not a source
+        for name in ("d/deep/er/arch", "d/deep/er/arch/in", "d/deep/er/arch/in/b", "d/ext")
+    }
+
+    def reply(argv, env):
+        words = subcommand(argv)
+        if words[:1] != ("managed",):
+            return None
+        if "--include=externals" in words:
+            listed = external
+        elif "--exclude=externals" in words:
+            listed = sourced
+        elif any(w.startswith("--include") for w in words):
+            listed = {}
+        else:
+            listed = sourced | holders | external
+        return Completed(argv, 0, managed_json(listed, home), b"")
+
+    fake.reply(reply)
+    d = home / "d"
+    rows = [
+        row(d, kind="dir", tags=("dir",)),
+        row(d / "ext", "you", tags=("ext",), columns="MM"),
+        row(d / "deep" / "er" / "arch" / "in" / "b", tags=("ext",)),
+        row(d / "deep" / "er", kind="dir", tags=("dir",)),
+    ]
+    plan = await fake.ops().prepare("forget", rows)
+    listed = [
+        (str(e.target.relative_to(home)), e.selected, e.excluded, e.direction) for e in plan.entries
+    ]
+    assert listed == [
+        ("d", True, None, "src"),
+        ("d/deep/er/arch", False, "an external", None),
+        ("d/ext", False, "an external", "you"),
+        ("d/plain", True, None, None),
+    ]
+    assert [c.targets for c in plan.commands] == [(d,)]
+    assert [Path(p[-1]).name for p in previews(fake)] == ["d", "plain"]
+    everything = plan.with_selection(e.target for e in plan.entries)
+    assert [e.selected for e in everything.entries] == [True, False, False, True]
+
+    # A directory that only holds an external has nothing to forget.
+    alone = await fake.ops().prepare("forget", [rows[-1]])
+    assert [(e.selected, e.excluded) for e in alone.entries] == [(False, "no source")]
+    assert alone.commands == ()
 
 
 async def test_forget_directory_aggregate_ignores_never_mask(home: Path):
@@ -1267,6 +1322,47 @@ async def test_live_forget_directory_and_child(scratch: Scratch):
     assert (h / ".d" / "x").read_text() == "child edit\n"
     assert (h / ".d" / "sub" / "y").exists()
     assert r.commit is not None
+
+
+@requires_chezmoi
+async def test_live_forget_directory_leaves_externals(scratch: Scratch):
+    h = scratch.home
+    (h / ".cfg").mkdir()
+    (h / ".cfg" / "plain").write_text("plain\n")
+    scratch.run("add", str(h / ".cfg"))
+    (scratch.root / "ext").write_text("external\n")
+    (scratch.root / "arc").mkdir()
+    (scratch.root / "arc" / "inside").write_text("inside\n")
+    archive = shutil.make_archive(str(scratch.root / "a"), "gztar", scratch.root, "arc")
+    (scratch.source / ".chezmoiexternal.toml").write_text(
+        '[".cfg/ext.txt"]\n'
+        f'type = "file"\nurl = "{(scratch.root / "ext").as_uri()}"\n'
+        '[".cfg/deep/er/arch"]\n'
+        f'type = "archive"\nurl = "{Path(archive).as_uri()}"\nstripComponents = 1\n'
+    )
+    scratch.commit_all("a directory with externals")
+    scratch.run("apply", "--force")
+    (h / ".cfg").chmod(0o700)  # the directory drifts
+    cz, rec = recording(scratch)
+    ops = live_ops(scratch, cz)
+
+    plan = await ops.prepare("forget", [(await live_rows(scratch))[".cfg"]])
+    assert [(str(e.target.relative_to(h)), e.excluded) for e in plan.entries] == [
+        (".cfg", None),
+        (".cfg/deep/er/arch", "an external"),
+        (".cfg/ext.txt", "an external"),
+        (".cfg/plain", None),
+    ]
+    assert "-plain" in (plan.entries[-1].diff or "")
+    dry = [c[-1] for c in rec.calls if "--dry-run" in c]
+    assert dry == [str(h / ".cfg"), str(h / ".cfg" / "plain")]
+
+    await run_plan(ops, plan)
+    assert not (scratch.source / "dot_cfg").exists()
+    assert {".cfg/ext.txt", ".cfg/deep/er/arch/inside"} <= set(await scratch.chezmoi().managed())
+    assert (h / ".cfg" / "plain").read_text() == "plain\n"
+    assert (h / ".cfg" / "ext.txt").read_text() == "external\n"
+    assert (h / ".cfg" / "deep" / "er" / "arch" / "inside").read_text() == "inside\n"
 
 
 @requires_chezmoi

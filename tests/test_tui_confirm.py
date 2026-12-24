@@ -22,7 +22,7 @@ from cheztui.config import Config, UiConfig
 from cheztui.ops import DriftRow, WritePlan
 from cheztui.secrets import MASK
 from cheztui.tui.app import CheztuiApp
-from cheztui.tui.widgets.confirm import PreviewModal
+from cheztui.tui.widgets.confirm import PreviewModal, entry_line
 from tests.fake_chezmoi import FakeChezmoi
 from tests.test_tui import TOKEN, make_app, settled
 
@@ -317,6 +317,14 @@ async def test_diff_context_cuts_the_diff(tmp_path, root):
 
 
 # --- Snapshots (spec §11 TUI) -----------------------------------------------------------
+
+
+def test_a_left_out_descendant_says_why_not_with():
+    entry = ops.WriteEntry(
+        Path("/h/.d/ext"), None, "forget", selected=False, excluded="an external",
+        implied_by=Path("/h/.d"),
+    )  # fmt: skip
+    assert entry_line(entry, apply_all=False).plain == "       /h/.d/ext left out: an external"
 
 
 def snapshot_app(root: Path, **fake_kwargs) -> tuple[CheztuiApp, FakeChezmoi]:

@@ -566,7 +566,7 @@ class WritePlan:
     def with_selection(self, targets: Iterable[Path]) -> WritePlan:
         """The plan re-ticked to exactly `targets`, previews kept (spec §5, DEC-16).
 
-        Excluded entries stay unticked, and a forgotten directory's
+        Excluded entries stay unticked, and a forgotten directory's other
         descendants follow their directory's tick (DEC-28).
         """
         chosen = set(targets)
@@ -577,7 +577,9 @@ class WritePlan:
         }
         entries = tuple(
             replace(
-                e, selected=e.implied_by in top if e.implied_by is not None else e.target in top
+                e,
+                selected=e.excluded is None
+                and (e.implied_by in top if e.implied_by is not None else e.target in top),
             )
             for e in self.entries
         )
@@ -1172,29 +1174,54 @@ class WriteOps:
         """Add every managed descendant of a forgotten directory (spec §5, DEC-28).
 
         They are previewed but not named in the command; a selected row
-        under a forgotten directory becomes one of them. Tags for added
-        descendants come from chezmoi's metadata (DEC-15), into `tags`.
+        under a forgotten directory becomes one of them. An external stays
+        managed, so it is listed as left out, an archive or repo as one entry;
+        a directory that only holds externals isn't forgotten either. Tags for
+        added descendants come from chezmoi's metadata (DEC-15), into `tags`.
         """
-        dirs = sorted(
-            (e.target for e in entries if e.excluded is None and "dir" in tags.get(e.target, ())),
-            key=lambda t: len(t.parts),
+
+        def is_dir(e: WriteEntry) -> bool:
+            return e.excluded is None and "dir" in tags.get(e.target, ())
+
+        if not any(map(is_dir, entries)):
+            return entries
+        managed, sourced, externals, templates, encrypted = await asyncio.gather(
+            sanitized(self.chezmoi.managed(), None, whole=True),
+            sanitized(self.chezmoi.managed(exclude=["externals"]), None, whole=True),
+            sanitized(self.chezmoi.managed(["externals"]), None, whole=True),
+            sanitized(self.chezmoi.managed(["templates"]), None, whole=True),
+            sanitized(self.chezmoi.managed(["encrypted"]), None, whole=True),
         )
+        external = {m.absolute for m in externals.values()}
+        # The external itself, never what an archive holds.
+        roots = {t for t in external if not any(p in external for p in t.parents)}
+        # In `managed` only because an external is below: no source to forget.
+        above = {p for t in roots for p in t.parents}
+        holders = {
+            m.absolute
+            for relative, m in managed.items()
+            if relative not in sourced and m.absolute in above
+        }
+        entries = [
+            replace(e, selected=False, excluded="no source") if e.target in holders else e
+            for e in entries
+        ]
+        dirs = sorted((e.target for e in entries if is_dir(e)), key=lambda t: len(t.parts))
         if not dirs:
             return entries
 
         def parent(target: Path) -> Path | None:
             return next((d for d in dirs if target != d and target.is_relative_to(d)), None)
 
-        managed, templates, encrypted = await asyncio.gather(
-            sanitized(self.chezmoi.managed(), None, whole=True),
-            sanitized(self.chezmoi.managed(["templates"]), None, whole=True),
-            sanitized(self.chezmoi.managed(["encrypted"]), None, whole=True),
-        )
+        def covered(target: Path) -> bool:
+            """A holder, or inside an external: nothing to list on its own."""
+            return target in holders or any(p in roots for p in target.parents)
+
         rows = {e.target: e for e in entries}
         implied: dict[Path, list[WriteEntry]] = {d: [] for d in dirs}
         for m in sorted(managed.values(), key=lambda m: str(m.absolute)):
             under = parent(m.absolute)
-            if under is None:
+            if under is None or covered(m.absolute):
                 continue
             row = rows.get(m.absolute)
             tags.setdefault(
@@ -1203,12 +1230,14 @@ class WriteOps:
                     t for t, inc in (("tmpl", templates), ("enc", encrypted)) if m.relative in inc
                 ),
             )
+            left_out = "an external" if m.absolute in roots else None
             implied[under].append(
                 WriteEntry(
                     target=m.absolute,
-                    source=m.source_absolute if m.source_relative else None,
+                    source=m.source_absolute if m.source_relative and not left_out else None,
                     action="forget",
-                    selected=True,
+                    selected=left_out is None,
+                    excluded=left_out,
                     implied_by=under,
                     direction=row.direction if row is not None else None,
                 )
@@ -1216,7 +1245,7 @@ class WriteOps:
         listed = {e.target for group in implied.values() for e in group}
         for e in entries:
             under = parent(e.target)
-            if under is not None and e.target not in listed:
+            if under is not None and e.target not in listed and not covered(e.target):
                 implied[under].append(replace(e, selected=True, excluded=None, implied_by=under))
         result: list[WriteEntry] = []
         for e in entries:
