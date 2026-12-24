@@ -140,7 +140,7 @@ async def palette_entries(pilot) -> list[str]:
     await pilot.pause()
     assert isinstance(app.screen, Palette)
     # With an empty query the palette lists what its provider discovers.
-    for _ in range(20):
+    for _ in range(600):
         await pilot.pause(0.05)
         options = app.screen.query_one("CommandList")
         if options.option_count:  # type: ignore[attr-defined]

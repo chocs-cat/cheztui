@@ -13,7 +13,7 @@ import pytest
 from textual.content import Content
 from textual.pilot import Pilot
 from textual.widgets import Static
-from textual.worker import WorkerCancelled, WorkerState
+from textual.worker import Worker, WorkerCancelled, WorkerState
 
 from cheztui.config import Config, SecretsConfig, UiConfig
 from cheztui.tui.app import CheztuiApp
@@ -36,17 +36,22 @@ async def settled(pilot: Pilot) -> None:
     """Wait for the workers that end: the watcher's runs until it is stopped.
 
     One cancelled while waited for (a body read the next one supersedes)
-    raises out of `wait_for_complete` before the rest are done, so wait again.
+    raises out of `wait_for_complete` before the rest are done, and one that
+    ends can start another (a refresh, then a body), so wait again.
     """
+
+    def running() -> list[Worker]:
+        return [w for w in pilot.app.workers if w.group != "watch" and not w.is_finished]
+
     for _ in range(200):
-        workers = [w for w in pilot.app.workers if w.group != "watch" and not w.is_cancelled]
         try:
-            if workers:  # an empty list waits for every worker
+            if workers := running():  # an empty list waits for every worker
                 await pilot.app.workers.wait_for_complete(workers)
         except WorkerCancelled:
             continue
         await pilot.pause()
-        return
+        if not running():
+            return
     raise AssertionError("workers never settled")
 
 

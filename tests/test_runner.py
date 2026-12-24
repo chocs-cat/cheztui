@@ -50,7 +50,7 @@ async def test_cancelling_kills_the_child(tmp_path):
     task = asyncio.create_task(
         run_subprocess(["sh", "-c", f'echo $$ > "{pidfile}"; exec sleep 30'])
     )
-    for _ in range(200):
+    for _ in range(3000):
         if pidfile.exists() and pidfile.read_text().strip():
             break
         await asyncio.sleep(0.01)

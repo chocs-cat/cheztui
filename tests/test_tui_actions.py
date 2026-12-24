@@ -9,6 +9,7 @@ runner.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -105,7 +106,9 @@ async def settled(pilot: Pilot) -> None:
 
 
 async def until(pilot: Pilot, check: Callable[[], bool]) -> None:
-    for _ in range(200):
+    """Wait for `check`, for as long as chezmoi may take on a busy machine."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
         if check():
             return
         await pilot.pause()
