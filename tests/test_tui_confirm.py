@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ from cheztui.config import Config, UiConfig
 from cheztui.ops import DriftRow, WritePlan
 from cheztui.secrets import MASK
 from cheztui.tui.app import CheztuiApp
-from cheztui.tui.widgets.confirm import PreviewModal
+from cheztui.tui.widgets.confirm import PreviewModal, entry_line
 from tests.fake_chezmoi import FakeChezmoi
 from tests.test_tui import TOKEN, make_app, settled
 
@@ -176,6 +177,26 @@ async def test_apply_all_ticks_and_rebuilds(tmp_path, root):
         assert [c.targets for c in chosen.commands] == [(home / ".tool",)]
 
 
+async def test_apply_all_marks_deletions_unticked(tmp_path, root):
+    fake = FakeChezmoi.drifted(root)
+    app = make_app(fake, tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settled(pilot)
+        rows = await drift_rows(app)
+        plan = await writes(app, fake).prepare_apply_all(
+            [replace(rows[".both file"], columns="MD"), replace(rows[".tool"], columns=" D")]
+        )
+        await show(pilot, plan)
+        assert entries(app)[1:] == [
+            ">  [ ] both ~/.both file overwrites your change deletes the target",
+            "   [ ] src→ ~/.tool deletes the target",
+        ]
+        assert ("deletes the target", "$warning") in spans(app, "#entry-1")
+        assert footer(app) == "nothing ticked  space Tick  j/k Move  esc Cancel"
+        await pilot.press("j", "space")
+        assert entries(app)[2] == ">  [x] src→ ~/.tool deletes the target"
+
+
 async def test_a_mixed_selection_left_out_rows_and_directory_descendants(tmp_path, root):
     fake = FakeChezmoi.drifted(root)
     home = root / "home"
@@ -298,6 +319,14 @@ async def test_diff_context_cuts_the_diff(tmp_path, root):
 # --- Snapshots (spec §11 TUI) -----------------------------------------------------------
 
 
+def test_a_left_out_descendant_says_why_not_with():
+    entry = ops.WriteEntry(
+        Path("/h/.d/ext"), None, "forget", selected=False, excluded="an external",
+        implied_by=Path("/h/.d"),
+    )  # fmt: skip
+    assert entry_line(entry, apply_all=False).plain == "       /h/.d/ext left out: an external"
+
+
 def snapshot_app(root: Path, **fake_kwargs) -> tuple[CheztuiApp, FakeChezmoi]:
     fake = FakeChezmoi.drifted(root, **fake_kwargs)
     config = Config(root / "config.toml", ui=UiConfig())
@@ -328,7 +357,8 @@ def test_snapshot_apply_all(snap_compare, snapshot_root):
     app, fake = snapshot_app(snapshot_root)
 
     async def prepare(w, rows):
-        return await w.prepare_apply_all(list(rows.values()))
+        deleted = replace(rows[".tool"], columns=" D")  # a remove rule covers it
+        return await w.prepare_apply_all(list((rows | {".tool": deleted}).values()))
 
     assert snap_compare(app, terminal_size=(120, 32), run_before=opener(fake, prepare))
 

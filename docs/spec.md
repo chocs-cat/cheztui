@@ -197,7 +197,8 @@ empty target list never becomes an unscoped chezmoi call.
   children. Forgetting or destroying a directory takes its managed descendants
   too, so the preview includes them. An external under a forgotten directory
   stays managed, so the preview lists it as left out, an archive or repo as one
-  entry rather than file by file.
+  entry rather than file by file. A managed entry inside it with a source of
+  its own is forgotten, so it is listed like any other descendant.
 - Eligibility comes from chezmoi metadata, never decoded source prefixes
   (DEC-13, DEC-15). Re-add takes existing regular files with a source, not
   templates, scripts or externals. Merge takes regular files on both sides,
