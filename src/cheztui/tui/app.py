@@ -51,6 +51,7 @@ from cheztui.tui.views.base import Detail, ListDetail, RowList
 from cheztui.tui.views.drift import DriftView
 from cheztui.tui.views.files import FilesView
 from cheztui.tui.widgets.confirm import PreviewModal
+from cheztui.tui.widgets.picker import AttributePicker
 
 THEMES = frozenset(BUILTIN_THEMES)  # the themes `ui.theme` may name (spec §9)
 READING = "reading chezmoi…"
@@ -66,6 +67,7 @@ CANCELLED = "refresh cancelled"
 PREPARING = "preparing…"
 RUNNING = "running…"
 PREVIEW_CANCELLED = "preview cancelled"
+PICKER_CANCELLED = "attributes left as they are"
 
 
 WATCH_STOPPED = "watching stopped"
@@ -585,9 +587,9 @@ class CheztuiApp(App[None]):
 
     # --- Writes (spec §6 Drift, *Actions in the TUI*; DEC-35) ---------------------
 
-    def start_write(self, prepare: Callable[[], Awaitable[ops.WritePlan]]) -> None:
+    def start_write(self, prepare: Callable[[], Awaitable[ops.WritePlan | None]]) -> None:
         """Prepare a plan (`prepare` holds the rows taken when the key was pressed),
-        preview it, run it, report it."""
+        preview it, run it, report it. None is a picker the user left."""
         if self.writing is not None:
             return
         self._write_id += 1
@@ -597,6 +599,22 @@ class CheztuiApp(App[None]):
         self.run_worker(
             self._write(prepare, self.view, self._write_id), group="write", exclusive=True
         )
+
+    async def pick_attributes(self, rows: Sequence[ops.FileEntry]) -> ops.WritePlan | None:
+        """The attribute picker, then the plan for what it changed (spec §6 *Attributes*).
+
+        A blocked tree, or rows that are all left out, go straight to the
+        preview, which says why.
+        """
+        found = await self.writes.read_attributes(rows)
+        if found.plan.blocked or not found.taken:
+            return found.plan
+        self.set_log_line("")
+        changes = await self.push_screen_wait(AttributePicker(found))
+        if changes is None:
+            return None
+        self.set_log_line(PREPARING)
+        return await self.writes.prepare_attributes(rows, changes)
 
     def _cancel_write(self) -> None:
         """`esc` while preparing: nothing has written yet (spec §5)."""
@@ -613,7 +631,10 @@ class CheztuiApp(App[None]):
         self._run_waiting()
 
     async def _write(
-        self, prepare: Callable[[], Awaitable[ops.WritePlan]], view: ListDetail, write_id: int
+        self,
+        prepare: Callable[[], Awaitable[ops.WritePlan | None]],
+        view: ListDetail,
+        write_id: int,
     ) -> None:
         # Diagnostics that can't be assigned to a target: line level, no never_mask (DEC-30).
         masker = Masker(self.settings.secrets, Path("/"))
@@ -629,6 +650,11 @@ class CheztuiApp(App[None]):
             self._end_write()
             return
         if write_id != self._write_id:
+            return
+        if plan is None:
+            self.set_log_line(PICKER_CANCELLED)
+            self.record(PICKER_CANCELLED)
+            self._end_write()
             return
         context = self.settings.ui.diff_context
         if plan.blocked:

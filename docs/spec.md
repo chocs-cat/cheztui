@@ -144,10 +144,11 @@ state reset, external refresh, edit, update) goes through one path (DEC-8):
    auto-commits a dirty tree even on a `--dry-run` of a command that writes
    the source.
 2. **Preview modal.** The exact command, the targets, and a masked dry-run
-   result per target. Apply and forget run with `--force`, in the dry run and
-   for real: the modal is the confirmation, and without `--force` chezmoi
-   stops to ask, which fails under `--no-tty` (DEC-16).
-3. **Confirm.** Enter runs; Esc cancels.
+   result per target. Apply, forget and destroy run with `--force`, in the dry
+   run and for real: the modal is the confirmation, and without `--force`
+   chezmoi stops to ask, which fails under `--no-tty` (DEC-16).
+3. **Confirm.** Enter runs; Esc cancels. A destroy also has to be typed
+   (*Destroy* below).
 4. **Result.** The outcome, the commit chezmoi made (the source repo's `HEAD`
    before and after), and the push state: `pushed` when `@{u}` contains the
    commit, `not pushed` otherwise, and `not committed` when the change is
@@ -219,7 +220,7 @@ empty target list never becomes an unscoped chezmoi call.
 
 **Destroy** (DEC-44) deletes the target from the destination, the source and
 chezmoi's state. Other machines keep their copy, and the preview says so. It
-is confirmed by typing, not by `enter` alone.
+is confirmed by typing `destroy`, not by `enter` alone.
 
 - `chezmoi destroy` on a directory deletes everything in it, and its dry run
   doesn't show the files chezmoi doesn't manage. So a directory holding
@@ -228,7 +229,12 @@ is confirmed by typing, not by `enter` alone.
   again just before the command.
 - What counts is what is on disk now, whatever the entry's type: a file or
   symlink entry whose target has become a directory is checked the same way.
-  Symlinks aren't followed.
+  So is a script, which has no target: destroying it deletes whatever file is
+  at its path, so one that is there refuses it.
+- Symlinks aren't followed: destroying a symlink leaves what it points at, and
+  an entry reached through a symlink below the destination is refused.
+- The preview also names what goes with a directory's source and isn't an entry
+  on this machine: ignored files and special files.
 - An external, or an entry with no source, can't be destroyed.
 
 **Special files** (DEC-43). chezmoi has no command that edits
@@ -470,9 +476,15 @@ anything to any of them (DEC-42).
     Setting an attribute prints nothing when the entry already has it, and
     also when the entry can't take it; only then does removing it print
     nothing too. Those dry runs come after the pre-flight, like a preview's.
+    Whether an entry is encrypted comes from the metadata, and of an
+    `encrypted` dry run only the exit code is kept: its output is contents.
+  - An external, an entry with no source and one a rule removes are left out,
+    with the reason. So is a template script: whatever `chattr` changes on
+    one, it also drops the `.tmpl` (DEC-50).
   - It acts on the selection, like Drift's actions. It offers what every
     entry it takes can have; an attribute only some of them have shows as
-    mixed, and stays as it is on each unless the user sets it.
+    mixed, and stays as it is on each unless the user sets it. With nothing
+    changed, `enter` does nothing.
   - Only the source changes; the target follows on the next apply. The preview
     says when that apply would delete files (`exact` on a directory, `empty`
     removed from an empty file), and that removing `encrypted` puts the

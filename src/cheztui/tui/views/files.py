@@ -59,6 +59,19 @@ EDIT_SOURCE = Key(
     palette=True,
 )
 
+ATTRIBUTES = Key(
+    "c",
+    "Change attributes (private, executable, template, exact, …)",
+    (("c", "attributes"),),
+    palette=True,
+)
+DESTROY = Key(
+    "X",
+    "Destroy: delete it here, in the source and in chezmoi's state (asks you to type)",
+    (("X", "destroy"),),
+    palette=True,
+)
+
 # The kinds `chezmoi cat` prints.
 _HAS_CONTENTS = frozenset({"file", "symlink", "script"})
 
@@ -120,6 +133,8 @@ class FilesView(EntryView[Node]):
         EXPAND,
         MERGE_SELECTION,
         FORGET,
+        ATTRIBUTES,
+        DESTROY,
         EDIT_SOURCE,
     )
     BINDINGS = keys.bindings(KEYS)
@@ -307,6 +322,15 @@ class FilesView(EntryView[Node]):
         self._drop()
         self.rendered = not self.rendered
         self._render_detail()
+
+    def action_attributes(self) -> None:
+        """`c`: read what the entries have, pick, then the preview (spec §6 *Attributes*)."""
+        if self.can_write("attributes"):
+            rows = [item for item in self._chosen() if isinstance(item, FileEntry)]
+            self.cheztui.start_write(lambda: self.cheztui.pick_attributes(rows))
+
+    def action_destroy(self) -> None:
+        self._prepare("destroy")
 
     def action_expand(self) -> None:
         row = self.current()

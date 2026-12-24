@@ -27,6 +27,7 @@ READS = frozenset(
     {
         "dump-config",
         "managed",
+        "unmanaged",
         "execute-template",
         "status",
         "dump",

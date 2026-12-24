@@ -78,6 +78,8 @@ TARGETS: dict[str, ops.Action] = {
     "apply": "apply",
     "re_add": "re-add",
     "forget": "forget",
+    "attributes": "chattr",  # Files only, as is destroy
+    "destroy": "destroy",
     "merge_selection": "merge",
 }
 CURRENT: dict[str, ops.Action] = {"edit": "edit", "merge": "merge", "edit_source": "edit-source"}
