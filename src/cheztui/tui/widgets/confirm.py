@@ -30,12 +30,14 @@ NOTHING_TO_RUN = "nothing to run"  # every row was left out
 
 def entry_line(entry: WriteEntry, *, apply_all: bool) -> Content:
     """Two spaces, the tick for apply-all, the direction as the Drift row shows it,
-    the target, then what applies: overwrites, left out, or the directory (spec §6)."""
+    the target, then what applies: overwrites, deletes, left out, or the directory (spec §6)."""
     tick = ("[x] " if entry.selected else "[ ] ") if apply_all else ""
     direction = DIRECTION_LABELS[entry.direction] if entry.direction is not None else ""
     parts: list[Content | str] = [f"  {tick}{direction.ljust(4)} {display_target(entry.target)}"]
     if entry.overwrites:
         parts += [" ", Content.styled("overwrites your change", "$warning")]
+    if entry.deletes:
+        parts += [" ", Content.styled("deletes the target", "$warning")]
     if entry.excluded is not None:
         parts += [" ", Content.styled(f"left out: {entry.excluded}", "$text-muted")]
     elif entry.implied_by is not None:

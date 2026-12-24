@@ -80,7 +80,9 @@ shows a template's rendered output, `R` reveals). Its keys run the fixes:
 `enter` the row's default fix, `a` apply, `r` re-add, `m` merge, `e` edit the
 source, `d` chezmoi's own diff, and, in help (`?`) and the command palette,
 `M` merge the selection, `x` forget and `A` apply all. A fix shows a preview
-(the exact command and each target's dry run) and runs on `enter`; edit and
+(the exact command and each target's dry run) and runs on `enter`; apply all
+starts with only `src→` and `run` rows ticked, and leaves a row that would
+delete a file unticked and marked. Edit and
 merge go straight to your editor or merge tool. The log line then names the
 commit chezmoi made and whether it pushed.
 

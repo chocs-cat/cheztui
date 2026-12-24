@@ -465,6 +465,28 @@ async def test_explicit_apply_warns_for_your_changes(home: Path):
     assert [(e.target.name, e.overwrites) for e in plan.entries] == [("a", True), ("b", False)]
 
 
+async def test_apply_all_leaves_deletions_unticked(home: Path):
+    fake = FakeWrite(dest=home)
+    answer_previews(fake)
+    a, b = home / "a", home / "b"
+    # A remove rule covering an untouched target, and one covering an edited one.
+    rows = [
+        row(a, "src", columns=" D", source=None, kind=None),
+        row(b, "both", "merge", columns="MD", source=None, kind=None),
+    ]
+    plan = await fake.ops().prepare_apply_all(rows)
+    assert [(e.target.name, e.selected, e.overwrites, e.deletes) for e in plan.entries] == [
+        ("b", False, True, True),
+        ("a", False, False, True),
+    ]
+    assert plan.commands == ()
+    assert plan.needs_confirmation
+    assert plan.with_selection([a]).commands[0].targets == (a,)
+
+    explicit = await fake.ops().prepare("apply", [rows[0]])
+    assert [(e.selected, e.deletes) for e in explicit.entries] == [(True, True)]
+
+
 @pytest.mark.parametrize("action", ["apply", "re-add", "forget", "merge", "edit"])
 async def test_blocked_preflight_runs_no_write_or_dry_run(home: Path, action):
     fake = FakeWrite(dest=home, auto_commit=True, stray=["stray"])
@@ -1163,6 +1185,32 @@ async def test_live_apply_and_forget(scratch: Scratch):
     assert (scratch.home / ".c").exists()
     assert not (scratch.source / "dot_c").exists()
     assert r.commit is not None
+
+
+@requires_chezmoi
+async def test_live_apply_all_leaves_deletions_unticked(scratch: Scratch):
+    h = scratch.home
+    (h / ".d").mkdir()
+    (h / ".d" / "kept").write_text("kept\n")
+    (h / ".gone").write_text("gone\n")
+    scratch.run("add", "--exact", str(h / ".d"))
+    (scratch.source / ".chezmoiremove").write_text(".gone\n")
+    scratch.commit_all("an exact directory and a remove rule")
+    (h / ".d" / "extra").write_text("extra\n")
+    ops = live_ops(scratch)
+
+    plan = await ops.prepare_apply_all(list((await live_rows(scratch)).values()))
+    assert {e.target: (e.selected, e.deletes) for e in plan.entries} == {
+        h / ".d" / "extra": (False, True),
+        h / ".gone": (False, True),
+    }
+    assert (await ops.execute(plan, confirmed=True)).refused is not None
+    assert (h / ".gone").exists()
+    assert (h / ".d" / "extra").exists()
+
+    await run_plan(ops, plan.with_selection([h / ".gone"]))
+    assert not (h / ".gone").exists()
+    assert (h / ".d" / "extra").read_text() == "extra\n"
 
 
 @requires_chezmoi

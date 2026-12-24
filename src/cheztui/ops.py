@@ -527,6 +527,7 @@ class WriteEntry:
     overwrites: bool = False  # applying it overwrites the user's change (DEC-16)
     excluded: str | None = None  # why the action can't take it
     implied_by: Path | None = None  # the forgotten directory this descendant goes with
+    deletes: bool = False  # applying it deletes the target (DEC-16)
     direction: Direction | None = None
 
 
@@ -1130,9 +1131,9 @@ class WriteOps:
         return await self._prepare([(fix, group) for fix, group in groups if group])
 
     async def prepare_apply_all(self, rows: Sequence[DriftRow]) -> WritePlan:
-        """Every row, ticking exactly `src→` and `run` (DEC-16; #15 is still open)."""
+        """Every row, ticking `src→` and `run` but no deletion (DEC-16; #15 is still open)."""
         rows = _deduplicated(rows)
-        ticked = {r.target for r in rows if r.direction in ("src", "run")}
+        ticked = {r.target for r in rows if r.direction in ("src", "run") and not _deletes(r)}
         return await self._prepare([("apply", rows)], ticked=ticked)
 
     async def _prepare(
@@ -1464,6 +1465,11 @@ def eligibility(action: Action, row: DriftRow) -> str | None:
     return None
 
 
+def _deletes(row: DriftRow) -> bool:
+    """Whether applying the row deletes the target: a `D` in chezmoi's second column."""
+    return row.columns[1] == "D"
+
+
 def _entry(action: Action, row: DriftRow, ticked: set[Path] | None) -> WriteEntry:
     excluded = eligibility(action, row)
     return WriteEntry(
@@ -1473,6 +1479,7 @@ def _entry(action: Action, row: DriftRow, ticked: set[Path] | None) -> WriteEntr
         selected=excluded is None and (ticked is None or row.target in ticked),
         # Warned whatever the row's default fix (spec §5, DEC-16).
         overwrites=action == "apply" and row.direction in ("you", "both"),
+        deletes=action == "apply" and _deletes(row),
         excluded=excluded,
         direction=row.direction,
     )
