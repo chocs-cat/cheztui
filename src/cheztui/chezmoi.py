@@ -337,6 +337,14 @@ class Chezmoi:
             args.append(f"--exclude={','.join(exclude)}")
         return parse_managed(await self._text(*args, *map(str, targets)))
 
+    async def unmanaged(self, target: Path) -> list[Path]:
+        """What chezmoi doesn't manage under an existing directory, ignored entries left out.
+
+        A wholly unmanaged directory is one entry.
+        """
+        text = await self._text("unmanaged", "--path-style=absolute", str(target))
+        return [Path(line) for line in text.split("\n") if line]
+
     async def dump(self, targets: Sequence[str | Path] = ()) -> dict[str, DumpEntry]:
         return parse_dump(await self._text("dump", "--format=json", *map(str, targets)))
 

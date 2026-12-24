@@ -470,6 +470,11 @@ anything to any of them (DEC-42).
     Setting an attribute prints nothing when the entry already has it, and
     also when the entry can't take it; only then does removing it print
     nothing too. Those dry runs come after the pre-flight, like a preview's.
+    Whether an entry is encrypted comes from the metadata, and of an
+    `encrypted` dry run only the exit code is kept: its output is contents.
+  - An external, an entry with no source and one a rule removes are left out,
+    with the reason. So is a template script: whatever `chattr` changes on
+    one, it also drops the `.tmpl` (DEC-50).
   - It acts on the selection, like Drift's actions. It offers what every
     entry it takes can have; an attribute only some of them have shows as
     mixed, and stays as it is on each unless the user sets it.

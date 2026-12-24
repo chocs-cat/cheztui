@@ -693,3 +693,15 @@ and chezmoi may push them at once: the preview says so. Leaving it out was the
 alternative, but then an entry encrypted by mistake couldn't be put right.
 
 *Where:* `docs/spec.md` §6 (Files, Attributes).
+
+## DEC-50: The attribute picker leaves template scripts out (2026-12)
+
+Whatever `chezmoi chattr` changes on a template script, it also drops the
+`.tmpl` from the source name, and `+template` doesn't put it back (observed
+with chezmoi 2.60 and 2.71). The next apply would then run the template's text
+unrendered. So the picker leaves a template script out, with the reason, and
+finds one by that behaviour, since chezmoi doesn't list scripts among its
+templates. Offering the change with a warning, and renaming the source file
+ourselves (which DEC-13 rules out), were the alternatives.
+
+*Where:* `docs/spec.md` §6 (Files, Attributes). Added 2026-12-24 in #96.

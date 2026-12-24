@@ -620,7 +620,7 @@ async def drift_body(
 
 # --- The write path (spec §5 Write flow; DEC-8, DEC-27 to DEC-30) ------------
 
-Action = Literal["apply", "re-add", "forget", "edit", "edit-source", "merge", "add"]
+Action = Literal["apply", "re-add", "forget", "chattr", "edit", "edit-source", "merge", "add"]
 
 # The arguments after the global flags and before the targets (spec §5 Drift
 # command plans, DEC-16, DEC-28).
@@ -628,6 +628,7 @@ ACTION_ARGS: dict[Action, tuple[str, ...]] = {
     "apply": ("apply", "--force", "--recursive=false"),
     "re-add": ("re-add", "--recursive=false"),
     "forget": ("forget", "--force"),
+    "chattr": ("chattr",),  # then `--` and the plan's modifiers
     "edit": ("edit", "--apply"),
     # The flags hold against `edit.apply` and `edit.watch` in chezmoi's config.
     "edit-source": ("edit", "--apply=false", "--watch=false"),
@@ -637,6 +638,33 @@ ACTION_ARGS: dict[Action, tuple[str, ...]] = {
 INTERACTIVE: frozenset[Action] = frozenset({"edit", "edit-source", "merge"})  # DEC-4
 ONE_TARGET: frozenset[Action] = frozenset({"edit", "edit-source"})
 PREVIEW_FLAGS = ("--dry-run", "--verbose", "--no-pager", "--color=false", "--use-builtin-diff")
+
+# What the attribute picker sets, by kind, in the order it lists them (spec §6
+# Files *Attributes*). None changes what an entry is (DEC-49).
+Attribute = Literal[
+    "private",
+    "readonly",
+    "executable",
+    "empty",
+    "template",
+    "encrypted",
+    "create",
+    "exact",
+    "once",
+    "onchange",
+    "before",
+    "after",
+]
+KIND_ATTRIBUTES: dict[Kind, tuple[Attribute, ...]] = {
+    "file": ("private", "readonly", "executable", "empty", "template", "encrypted", "create"),
+    "dir": ("private", "readonly", "exact"),
+    "symlink": ("template",),
+    "script": ("once", "onchange", "before", "after"),
+    "remove": (),
+}
+TEMPLATE_SCRIPT = "a template script: chezmoi would stop rendering it"  # DEC-50
+# Setting one of a pair unsets the other.
+EXCLUSIVE: tuple[tuple[Attribute, Attribute], ...] = (("once", "onchange"), ("before", "after"))
 
 
 @dataclass(frozen=True)
@@ -699,6 +727,12 @@ class WriteEntry:
     implied_by: Path | None = None  # the forgotten directory this descendant goes with
     deletes: bool = False  # applying it deletes the target (DEC-16)
     direction: Direction | None = None
+    warnings: tuple[str, ...] = ()  # what else running it, or the next apply, does
+
+
+_NOTES: dict[Action, str] = {
+    "chattr": "Only the source changes; the target follows on the next apply.",
+}
 
 
 @dataclass(frozen=True)
@@ -712,10 +746,17 @@ class WritePlan:
     diagnostic: str = ""  # its full masked output
     apply_all: bool = False
     prefix: tuple[str, ...] = field(default=(), repr=False)  # chezmoi's argv before the command
+    modifiers: str = ""  # `chattr`'s, comma-separated
 
     @property
     def blocked(self) -> bool:
         return self.preflight.blocked or self.error is not None
+
+    @property
+    def notes(self) -> tuple[str, ...]:
+        """What the preview says about the whole plan (spec §5 Destroy, §6 Files)."""
+        actions = {e.action for e in self.entries if e.excluded is None}
+        return tuple(note for action, note in _NOTES.items() if action in actions)
 
     @property
     def needs_confirmation(self) -> bool:
@@ -753,7 +794,25 @@ class WritePlan:
             )
             for e in self.entries
         )
-        return replace(self, entries=entries, commands=_commands(entries, self.prefix))
+        commands = _commands(entries, self.prefix, self.modifiers)
+        return replace(self, entries=entries, commands=commands)
+
+
+@dataclass(frozen=True)
+class Attributes:
+    """What the picker starts from: the attributes every entry it takes can have,
+    each set, unset, or None where only some have it (spec §6 Files *Attributes*).
+
+    `plan` holds the entries, the left-out ones with their reason, and no command;
+    when it is blocked nothing was read.
+    """
+
+    plan: WritePlan
+    state: tuple[tuple[Attribute, bool | None], ...] = ()
+
+    @property
+    def taken(self) -> tuple[Path, ...]:
+        return tuple(e.target for e in self.plan.entries if e.excluded is None)
 
 
 Outcome = Literal["ok", "failed", "refused", "dry run"]
@@ -799,6 +858,7 @@ VERBS: dict[Action, str] = {
     "apply": "applied",
     "re-add": "re-added",
     "forget": "forgot",
+    "chattr": "changed attributes of",
     "edit": "edited",
     "edit-source": "edited",
     "merge": "merged",
@@ -1349,6 +1409,187 @@ class WriteOps:
             masked = [await self._masking(e, tags.get(e.target, ()), masker) for e in entries]
             return await self._previews(replace(plan, entries=tuple(masked)), masker)
 
+    # --- Attributes (spec §6 Files *Attributes*; DEC-15, DEC-49, DEC-50) ----
+
+    async def read_attributes(self, rows: Sequence[FileEntry]) -> Attributes:
+        """The entries' current attributes, for the picker.
+
+        chezmoi's own answer, never the source name (DEC-15): setting an
+        attribute an entry has, or can't take, changes nothing, and only for
+        the second does removing it change nothing too. The dry runs come
+        after the pre-flight, one at a time: under auto-commit each runs git.
+        """
+        async with self._lock:
+            pf = await self.preflight()
+            entries, taken = await self._attribute_entries(_by_target(rows), pf)
+            found = Attributes(WritePlan(pf, entries, prefix=tuple(self.chezmoi.argv())))
+            if pf.blocked or not taken:
+                return found
+            offered = [
+                a
+                for a in KIND_ATTRIBUTES[taken[0].kind]
+                if all(a in KIND_ATTRIBUTES[row.kind] for row in taken)
+            ]
+            files = [row for row in taken if row.kind == "file"]
+            if {"create", "encrypted"} & {*offered} and await self._any_modify(files, pf):
+                # `+create` would turn a `modify_` file into another type, and
+                # chezmoi can't encrypt one.
+                offered = [a for a in offered if a not in ("create", "encrypted")]
+            state: list[tuple[Attribute, bool | None]] = []
+            for attribute in offered:
+                if attribute == "encrypted":
+                    if await self._can_encrypt(taken[0]):
+                        state.append((attribute, _all_or_none(["enc" in r.tags for r in taken])))
+                    continue
+                unset = await self._changed(f"+{attribute}", taken, pf)
+                rest = [row for row in taken if row.target not in unset]
+                if rest and len(await self._changed(f"-{attribute}", rest, pf)) < len(rest):
+                    continue  # one of them can't take it
+                state.append((attribute, _all_or_none([r.target not in unset for r in taken])))
+            return replace(found, state=tuple(state))
+
+    async def prepare_attributes(
+        self, rows: Sequence[FileEntry], changes: Mapping[Attribute, bool]
+    ) -> WritePlan:
+        """Set or unset `changes` on every entry that can take them, in one command.
+
+        With no change asked for, chezmoi isn't run at all.
+        """
+        rows = _by_target(rows)
+        modifiers = _modifiers(changes)
+        async with self._lock:
+            pf = await self.preflight()
+            prefix = tuple(self.chezmoi.argv())
+            if changes:
+                entries, taken = await self._attribute_entries(rows, pf)
+            else:
+                entries = tuple(
+                    replace(e, selected=False, excluded=e.excluded or "nothing to change")
+                    for e in map(_attribute_entry, rows)
+                )
+                taken = []
+            plan = WritePlan(
+                pf,
+                entries,
+                _commands(entries, prefix, modifiers),
+                prefix=prefix,
+                modifiers=modifiers,
+            )
+            if pf.blocked or not plan.commands:
+                return plan
+            for row in taken:
+                unfit = set(changes) - set(KIND_ATTRIBUTES[row.kind])
+                if unfit:
+                    raise ValueError(f"a {row.kind} can't take {', '.join(sorted(unfit))}")
+            masker = self.masker(pf)
+            warnings = await self._attribute_warnings(taken, changes, pf)
+            tags = {row.target: row.tags for row in taken}
+            masked = []
+            for e in entries:
+                e = await self._masking(e, tags.get(e.target, ()), masker)
+                if "encrypted" in changes and e.excluded is None and "encrypted" not in e.masking:
+                    # The dry run prints the contents that would be encrypted.
+                    e = replace(e, masking=("encrypted", *e.masking))
+                masked.append(replace(e, warnings=warnings.get(e.target, ())))
+            return await self._previews(replace(plan, entries=tuple(masked)), masker)
+
+    async def _attribute_entries(
+        self, rows: Sequence[FileEntry], pf: Preflight
+    ) -> tuple[tuple[WriteEntry, ...], list[FileEntry]]:
+        """The plan's entries and the rows it takes.
+
+        A template script is left out: whatever `chattr` changes on one, it
+        also drops the `.tmpl` (DEC-50). chezmoi doesn't list scripts among
+        its templates, so it is found by that: unsetting `exact`, which no
+        script has, changes its name.
+        """
+        entries = [_attribute_entry(row) for row in rows]
+        scripts = [
+            r
+            for e, r in zip(entries, rows, strict=True)
+            if e.excluded is None and r.kind == "script"
+        ]
+        if scripts and not pf.blocked:
+            templates = await self._changed("-exact", scripts, pf)
+            entries = [
+                replace(e, selected=False, excluded=TEMPLATE_SCRIPT) if e.target in templates else e
+                for e in entries
+            ]
+        taken = [r for e, r in zip(entries, rows, strict=True) if e.excluded is None]
+        return tuple(entries), taken
+
+    async def _chattr(self, modifiers: str, rows: Sequence[FileEntry]) -> Completed:
+        """One `chattr` dry run. Its output is transient: it can hold clear text."""
+        args = _arguments("chattr", modifiers, PREVIEW_FLAGS)
+        return await self.chezmoi.run(*args, *(str(row.target) for row in rows), check=False)
+
+    async def _changed(self, modifier: str, rows: Sequence[FileEntry], pf: Preflight) -> set[Path]:
+        """The entries a modifier other than `encrypted` would change.
+
+        chezmoi prints a rename for each, naming its source in the working
+        tree. Were a name to match no entry, each is asked about on its own.
+        """
+        done = await self._chattr(modifier, rows)
+        if done.returncode != 0:
+            stderr = mask_diagnostic(None, _decode(done.stderr), whole=True)
+            raise ChezmoiFailed(done.argv, done.returncode, stderr)
+        if not done.stdout:
+            return set()
+        if len(rows) == 1:
+            return {rows[0].target}
+        by_source = {
+            os.path.relpath(row.source, pf.working_tree): row.target
+            for row in rows
+            if row.source is not None
+        }
+        start = "rename from "
+        names = [
+            line.removeprefix(start)
+            for line in os.fsdecode(done.stdout).split("\n")
+            if line.startswith(start)
+        ]
+        if names and all(name in by_source for name in names):
+            return {by_source[name] for name in names}
+        return {row.target for row in rows if await self._changed(modifier, [row], pf)}
+
+    async def _any_modify(self, files: Sequence[FileEntry], pf: Preflight) -> bool:
+        """Whether one is a `modify_` script, by the same two dry runs."""
+        others = await self._changed("+modify", files, pf)
+        rest = [row for row in files if row.target not in others]
+        return bool(rest and await self._changed("-modify", rest, pf))
+
+    async def _can_encrypt(self, row: FileEntry) -> bool:
+        """Whether chezmoi has encryption configured: only the exit code is kept."""
+        sign = "-" if "enc" in row.tags else "+"
+        return (await self._chattr(f"{sign}encrypted", [row])).returncode == 0
+
+    async def _attribute_warnings(
+        self, rows: Sequence[FileEntry], changes: Mapping[Attribute, bool], pf: Preflight
+    ) -> dict[Path, tuple[str, ...]]:
+        """What the next apply would delete, and contents that become clear text."""
+        warnings: dict[Path, list[str]] = {row.target: [] for row in rows}
+        if changes.get("exact"):
+            newly = await self._changed("+exact", rows, pf)
+            for target in sorted(newly):
+                if not _is_real_dir(target):
+                    continue
+                listed = await sanitized(self.chezmoi.unmanaged(target), None, whole=True)
+                extra = [path.name for path in listed if path.parent == target]
+                if extra:
+                    warnings[target].append(f"the next apply deletes from it: {some(extra)}")
+        if changes.get("empty") is False:
+            newly = await self._changed("-empty", rows, pf)
+            for target in sorted(newly):
+                contents = await sanitized(self.chezmoi.cat(target), None, whole=True)
+                # chezmoi counts a file of nothing but whitespace as empty.
+                if not _decode(contents).strip():
+                    warnings[target].append("empty: the next apply deletes it")
+        if changes.get("encrypted") is False:
+            for row in rows:
+                if "enc" in row.tags:
+                    warnings[row.target].append("puts its contents in the repo in clear text")
+        return {target: tuple(lines) for target, lines in warnings.items()}
+
     async def _with_descendants(
         self, entries: list[WriteEntry], tags: dict[Path, tuple[str, ...]]
     ) -> list[WriteEntry]:
@@ -1459,7 +1700,7 @@ class WriteOps:
         for i, e in enumerate(entries):
             if e.excluded is not None or e.action in INTERACTIVE:
                 continue
-            args = (*ACTION_ARGS[e.action], *PREVIEW_FLAGS, str(e.target))
+            args = (*_arguments(e.action, plan.modifiers, PREVIEW_FLAGS), str(e.target))
             done = await self.chezmoi.run(*args, check=False)
             whole, never_mask = _preview_rule(e, entries)
             rule = {"whole": whole, "never_mask": never_mask}
@@ -1664,6 +1905,8 @@ def eligibility(action: Action, row: ActionRow) -> str | None:
     source names (DEC-13, DEC-15). An entry in sync has nothing to apply,
     re-add or merge (DEC-48).
     """
+    if action == "chattr":
+        return _attributes_eligibility(row)
     row = _action_row(row)
     if isinstance(row, FileEntry) and action in ("apply", "re-add", "merge"):
         return "in sync"
@@ -1701,6 +1944,56 @@ def eligibility(action: Action, row: ActionRow) -> str | None:
     return None
 
 
+def _attributes_eligibility(row: ActionRow) -> str | None:
+    """Why the attribute picker can't take `row`, or None (spec §6 Files *Attributes*)."""
+    if "ext" in row.tags:
+        return "an external"
+    if row.source is None:
+        return "no source"
+    if row.kind == "remove":
+        return "removed by a rule"
+    return None
+
+
+def _attribute_entry(row: FileEntry) -> WriteEntry:
+    excluded = eligibility("chattr", row)
+    return WriteEntry(
+        target=row.target,
+        source=row.source,
+        action="chattr",
+        selected=excluded is None,
+        excluded=excluded,
+        direction=row.drift,
+    )
+
+
+def _by_target(rows: Sequence[FileEntry]) -> list[FileEntry]:
+    return sorted({r.target: r for r in rows}.values(), key=lambda r: str(r.target))
+
+
+def _all_or_none(values: Sequence[bool]) -> bool | None:
+    """The one value they share, or None when they differ."""
+    return values[0] if len(set(values)) == 1 else None
+
+
+def _modifiers(changes: Mapping[Attribute, bool]) -> str:
+    """`chattr`'s argument: what is unset first, so that `-once,+onchange` ends as onchange."""
+    return ",".join(
+        [f"-{a}" for a, on in changes.items() if not on]
+        + [f"+{a}" for a, on in changes.items() if on]
+    )
+
+
+def _is_real_dir(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
+
+
+def some(names: Sequence[str], limit: int = 5) -> str:
+    """The first few names, and how many more there are."""
+    more = len(names) - limit
+    return ", ".join(names[:limit]) + (f" and {more} more" if more > 0 else "")
+
+
 def _deletes(row: DriftRow) -> bool:
     """Whether applying the row deletes the target: a `D` in chezmoi's second column."""
     return row.columns[1] == "D"
@@ -1734,7 +2027,14 @@ def _preview_rule(entry: WriteEntry, entries: Sequence[WriteEntry]) -> tuple[boo
     return any(e.masking for e in (entry, *group)), False
 
 
-def _commands(entries: Iterable[WriteEntry], prefix: tuple[str, ...]) -> tuple[WriteCommand, ...]:
+def _arguments(action: Action, modifiers: str, flags: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """A command's arguments before its targets; `-x` modifiers need the `--` (spec §5)."""
+    return (*ACTION_ARGS[action], *flags, *(("--", modifiers) if action == "chattr" else ()))
+
+
+def _commands(
+    entries: Iterable[WriteEntry], prefix: tuple[str, ...], modifiers: str = ""
+) -> tuple[WriteCommand, ...]:
     """One command per action group, naming only its selected targets (DEC-28)."""
     groups: dict[Action, list[Path]] = {}
     for e in entries:
@@ -1749,7 +2049,7 @@ def _commands(entries: Iterable[WriteEntry], prefix: tuple[str, ...]) -> tuple[W
             WriteCommand(
                 action,
                 tuple(batch),
-                (*prefix, *ACTION_ARGS[action], *map(str, batch)),
+                (*prefix, *_arguments(action, modifiers), *map(str, batch)),
                 action in INTERACTIVE,
             )
             for batch in batches
