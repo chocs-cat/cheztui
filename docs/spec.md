@@ -158,8 +158,10 @@ state reset, external refresh, edit, update) goes through one path (DEC-8):
 merge tool, so they skip steps 2 and 3 (DEC-4).
 
 A read in progress can be cancelled; a write can't, since chezmoi may have
-committed part-way. Global `--dry-run` (`-n`) passes `-n` to every chezmoi
-call.
+committed part-way. Quitting the TUI while a write runs waits for it: the log
+line says so until the write ends, then cheztui quits and prints the write's
+result, with any masked diagnostic, to the terminal (stderr). Global
+`--dry-run` (`-n`) passes `-n` to every chezmoi call.
 
 **Preparation and execution** (`ops.py`, DEC-27). A prepared plan is data,
 not authorization to bypass pre-flight later.
@@ -473,7 +475,7 @@ would run.
   then does nothing. Only `enter` runs the plan.
 - **Interactive plans** (`e`, `m`, `M`, and `enter` when every fix is merge)
   open no modal unless blocked (DEC-4).
-- **Running.** `esc` doesn't cancel a write (§5).
+- **Running.** `esc` doesn't cancel a write, and `q` waits for it to finish (§5).
 - **Result.** Every command's result is logged, in order, with the commands
   left unrun; the log line uses the result lines of §8 *Output*, from the same
   code. After every execution the selection is cleared and the view
@@ -1057,8 +1059,10 @@ src/cheztui/
   `tests/fake_chezmoi.py` and integration tests run the real binary against
   scratch dirs. A runner is an async callable `(argv, *, cwd=None, env=None,
   stdin=None)` returning the exit code, stdout and stderr as bytes; `env` is
-  merged over the process environment. The default one kills the child when
-  the awaiting task is cancelled (DEC-6); writes are protected from that (§5).
+  merged over the process environment. The default one is done once the child
+  has exited, with the output written by then; it doesn't wait for a helper the
+  child leaves running (#126). It kills the child when the awaiting task is
+  cancelled (DEC-6); writes are protected from that (§5).
   Front ends start their event loop with `runner.run`, which kills and waits for
   the processes still running when the command or the TUI ends (#93).
 - Interactive writes can take a front-end-supplied runner for terminal I/O;

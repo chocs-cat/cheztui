@@ -31,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TypeVar
 
+from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.containers import Horizontal
@@ -69,6 +70,7 @@ _FRAME_ACTIONS = frozenset(_action_name(a) for k in keys.GLOBAL for _, a in k.bi
 CANCELLED = "refresh cancelled"
 PREPARING = "preparing…"
 RUNNING = "running…"
+QUITTING = "running… cheztui quits when this write has finished"
 PREVIEW_CANCELLED = "preview cancelled"
 PICKER_CANCELLED = "attributes left as they are"
 
@@ -162,6 +164,7 @@ class CheztuiApp(App[None]):
         self.repo: ops.RepoState | None = None
         self.reading = False
         self.writing: str | None = None  # PREPARING or RUNNING while a write is under way
+        self._quitting = False  # `q` was pressed; a running write finishes first
         self.looking = False  # Adopt's read is under way
         self._look_id = 0
         self._adopt = config.adopt  # the roots in effect
@@ -302,7 +305,10 @@ class CheztuiApp(App[None]):
 
     def set_log_line(self, text: str, *, error: bool = False, mark: bool = True) -> None:
         """Show `text`; an error is `✗ <text>` in the error colour, or without the
-        `✗` (`mark=False`) for a line whose parts carry their own (spec §6 *Result*)."""
+        `✗` (`mark=False`) for a line whose parts carry their own (spec §6 *Result*).
+        While a quit waits for a write, the line keeps saying so (spec §5)."""
+        if self._quitting:
+            return
         shown = f"✗ {text}" if error and mark else text
         self._line = shown
         line = Content.styled(shown, "$error") if error else Content(shown)
@@ -677,6 +683,16 @@ class CheztuiApp(App[None]):
 
     # --- Writes (spec §6 Drift, *Actions in the TUI*; DEC-35) ---------------------
 
+    async def action_quit(self) -> None:
+        """Quit; a running write finishes first, since ending the app would kill
+        it part-way (spec §5, DEC-27). `_write` then exits with its result."""
+        if self.writing == RUNNING:
+            self.set_log_line(QUITTING)
+            self._quitting = True
+            return
+        self._quitting = True
+        self.exit()
+
     def start_write(
         self,
         prepare: Callable[[], Awaitable[ops.WritePlan | None]],
@@ -796,6 +812,8 @@ class CheztuiApp(App[None]):
             for entry in plan.entries:
                 if entry.excluded is not None:
                     self.record(ops.left_out_line(entry))
+        if self._quitting:
+            return  # the app is already ending: don't start what it would kill
         self.writing = RUNNING
         self._pause_watch()
         self.set_log_line(RUNNING)
@@ -805,6 +823,10 @@ class CheztuiApp(App[None]):
         shown = ops.report(result)
         for text, diagnostic in shown.entries:
             self.record(text, diagnostic)
+        if self._quitting:
+            # The log line and the session log go with the app: the terminal gets the result.
+            self.exit(message=Text(result_text(shown.entries)))
+            return
         self.set_log_line(shown.line, error=shown.failed, mark=False)
         # After every execution: the selection goes and the view refreshes (DEC-35).
         view.clear_selection()
@@ -933,6 +955,16 @@ class CheztuiApp(App[None]):
                 list(argv), cwd=cwd, env={**os.environ, **(env or {})}, check=False
             )
         return Completed(tuple(argv), done.returncode, b"", b"")
+
+
+def result_text(entries: Sequence[tuple[str, str | None]]) -> str:
+    """A write's session-log entries as plain lines, each diagnostic indented."""
+    lines = []
+    for text, diagnostic in entries:
+        lines.append(text)
+        if diagnostic is not None:
+            lines += [f"  {line}" for line in diagnostic.splitlines()]
+    return "\n".join(lines)
 
 
 def _joined(parts: list[Content], separator: str) -> Content:

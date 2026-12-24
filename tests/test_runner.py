@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -107,3 +108,54 @@ def test_run_ends_the_processes_left_behind(tmp_path):
     left = run(main())
     assert left.cancelled()
     assert not _alive(int(pidfile.read_text()))
+
+
+# --- A helper the child leaves running, which holds its stdout and stderr (#126) ----------
+
+
+@pytest.fixture
+def helper(tmp_path):
+    """The shell command that starts one, and its pid once it has started."""
+    pidfile = tmp_path / "helper"
+    yield f'sleep 30 & echo $! > "{pidfile}.new"; mv "{pidfile}.new" "{pidfile}"', pidfile
+    if pidfile.exists() and _alive(pid := int(pidfile.read_text())):
+        os.kill(pid, signal.SIGKILL)
+
+
+def test_a_helper_left_running_is_not_waited_for(helper):
+    start, pidfile = helper
+    # More than a pipe holds, with the end written just before the exit.
+    command = f"{start}; head -c 300000 /dev/zero; printf end; printf err >&2; exit 3"
+    done = run(run_subprocess(["sh", "-c", command]))
+    assert _alive(int(pidfile.read_text()))
+    assert done.returncode == 3
+    assert done.stdout == bytes(300000) + b"end"
+    assert done.stderr == b"err"
+
+
+def test_a_helper_of_a_cancelled_process_is_not_waited_for(helper):
+    start, pidfile = helper
+
+    async def main() -> asyncio.Task[object]:
+        left = asyncio.create_task(run_subprocess(["sh", "-c", f"{start}; exec sleep 30"]))
+        while not pidfile.exists():
+            await asyncio.sleep(0.01)
+        return left
+
+    assert run(main()).cancelled()
+    assert _alive(int(pidfile.read_text()))
+
+
+async def test_a_helper_can_go_on_writing(helper, tmp_path):
+    _, pidfile = helper
+    go, wrote = tmp_path / "go", tmp_path / "wrote"
+    # More than a pipe holds: it neither blocks nor fails once the output was taken.
+    wait = f'n=0; while [ ! -e "{go}" ] && [ $n -lt 1000 ]; do sleep 0.01; n=$((n+1)); done'
+    late = f'{wait}; head -c 300000 /dev/zero && : > "{wrote}"'
+    command = f'({late}) & echo $! > "{pidfile}"; printf out'
+    done = await run_subprocess(["sh", "-c", command])
+    assert done.stdout == b"out"
+    go.touch()
+    async with asyncio.timeout(30):
+        while not wrote.exists():
+            await asyncio.sleep(0.01)

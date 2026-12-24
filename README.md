@@ -95,7 +95,8 @@ source, `d` chezmoi's own diff, and, in help (`?`) and the command palette,
 starts with only `src→` and `run` rows ticked, and leaves a row that would
 delete a file unticked and marked. Edit and
 merge go straight to your editor or merge tool. The log line then names the
-commit chezmoi made and whether it pushed.
+commit chezmoi made and whether it pushed. Pressing `q` while a fix runs lets it
+finish, then quits and prints that result in the terminal.
 
 The view refreshes on its own when the source dir or a managed file changes,
 `refresh.debounce_ms` (300 by default) after the last change; cheztui's own
