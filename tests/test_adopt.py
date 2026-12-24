@@ -136,6 +136,38 @@ async def test_what_is_left_out_and_what_goes_with_a_directory(home):
     assert (plan.commands, plan.needs_confirmation) == ((), True)
 
 
+async def test_a_file_that_became_a_symlink_is_left_out(home):
+    """The picker offered a file's flags, and the file was replaced meanwhile."""
+    fake = adopting(home)
+    chosen = rows(home, "file")
+    assert "template" in (await fake.ops().read_add(chosen)).offered
+    (home / "file").unlink()
+    (home / "file").symlink_to("app")
+    plan = await fake.ops().prepare_add(chosen, {"template"})
+    assert excluded(plan) == {"file": "it can't take template"}
+    (home / "file").unlink()
+    (home / "target").write_text("x\n")
+    (home / "file").symlink_to("target")
+    plan = await fake.ops().prepare_add(chosen, {"template"})
+    assert excluded(plan) == {"file": "a symlink takes template only along with follow"}
+    assert plan.commands == ()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can search any directory")
+async def test_a_link_into_a_directory_that_cant_be_searched(home):
+    (home / "locked").mkdir()
+    (home / "locked" / "f").write_text("x\n")
+    (home / "into").symlink_to("locked/f")
+    (home / "locked").chmod(0o600)
+    try:
+        found = await adopting(home).ops().read_add(rows(home, "into"))
+        plan = await adopting(home).ops().prepare_add(rows(home, "into"), {"follow"})
+    finally:
+        (home / "locked").chmod(0o700)
+    assert found.offered == ()
+    assert excluded(plan) == {"into": "it can't take follow"}
+
+
 # --- Live (real chezmoi and git, scratch setup) ------------------------------------------
 
 
@@ -283,6 +315,105 @@ async def test_live_the_preview_warns_and_shows_no_secret(scratch: Scratch):
     assert done.outcome == "ok", done.error
     assert sources(scratch) == {"dot_new/link.tmpl"}
     assert (scratch.source / "dot_new" / "link.tmpl").read_text() == "BODY\n"
+
+
+# Only chezmoi's own detector knows it: nothing in it matches cheztui's rules. Synthetic.
+WEBHOOK = "https://hooks.slack" + ".com/services/T0ABCDEFG/B0ABCDEFG/" + "aB3dE5gH" * 3
+
+
+@requires_chezmoi
+async def test_live_a_secret_is_masked_whatever_the_name_holds(scratch: Scratch):
+    setup(scratch)
+    write = live_ops(scratch)
+    for i, name in enumerate(("a\nb", "Icon\r", "u\u2028v", "x:3: y", "p\nchezmoi: q")):
+        directory = scratch.home / f"dir{i}"
+        directory.mkdir()
+        for file in (scratch.home / name, directory / name):
+            file.write_text(f"plain\nurl {WEBHOOK}\n")
+        for chosen in (name, directory.name):
+            plan = await write.prepare_add(rows(scratch.home, chosen))
+            (entry,) = plan.entries
+            assert entry.excluded is None, entry.excluded
+            assert entry.masking == ("secret",), (chosen, entry)
+            assert "B0ABCDEFG" not in repr(plan)
+            assert "+plain" not in (entry.diff or "")
+            if "chezmoi: " in name:  # it can't be told what this one says
+                assert entry.warnings
+                continue
+            (warning,) = entry.warnings
+            assert warning.startswith("chezmoi found a possible secret: ")
+            assert "line 2 (" in warning
+
+
+@requires_chezmoi
+async def test_live_nothing_is_added_through_a_symlink(scratch: Scratch):
+    """chezmoi would add the symlink as a file, then fail to put the entry under it."""
+    setup(scratch)
+    h = scratch.home
+    (h / "real" / "bin").mkdir(parents=True)
+    (h / "real" / "bin" / "tool").write_text("x\n")
+    (h / ".local").symlink_to("real")
+    before = snapshot(scratch)
+    write = live_ops(scratch)
+    why = "reached through a symlink: ~/.local"
+    names = (".local/bin", ".local/bin/tool")
+    plan = await write.prepare_add(rows(h, *names))
+    assert (excluded(plan), plan.commands) == (dict.fromkeys(names, why), ())
+    for name, dry_run in ((names[0], False), (names[1], False), (names[1], True)):
+        refused = await write.add(h / name, dry_run=dry_run)
+        assert isinstance(refused, ops.Refusal), refused
+        assert refused.message == f"~/{name} is {why}"
+    assert snapshot(scratch) == before
+    assert excluded(await write.prepare_add(rows(h, ".local"))) == {".local": None}
+
+    # The parent becomes a symlink during the preview.
+    plan = await write.prepare_add(rows(h, ".new/app/a"))
+    (h / ".new").rename(h / "moved")
+    (h / ".new").symlink_to("moved")
+    before = snapshot(scratch)
+    done = await ran(write, plan)
+    assert (done.outcome, done.error) == (
+        "refused",
+        "~/.new/app/a is reached through a symlink: ~/.new",
+    )
+    assert snapshot(scratch) == before
+
+
+@requires_chezmoi
+async def test_live_exact_leaves_chezmoi_working(scratch: Scratch):
+    """A pipe chezmoi doesn't ignore, in an exact directory, breaks `status` for good."""
+    setup(scratch)
+    h = scratch.home
+    for name in ("top", "deep/sub", "fine/skip"):
+        (h / name).mkdir(parents=True)
+        os.mkfifo(h / name / "p")
+    (h / "clean").mkdir()
+    os.mkfifo(h / "fine" / "skip" / "other")
+    for name in ("top", "deep", "fine", "clean"):
+        (h / name / "f").write_text("x\n")
+    write = live_ops(scratch)
+    holds = "can't take exact: it holds a pipe, a socket or a device: "
+    for name, pipe in (("top", "p"), ("deep", "sub/p")):
+        assert (await write.read_add(rows(h, name))).offered == ("template", "create")
+        plan = await write.prepare_add(rows(h, name), {"exact"})
+        assert excluded(plan) == {name: holds + pipe}
+    assert "exact" not in (await write.read_add(rows(h, "clean", "top"))).offered
+
+    # One appears during the preview.
+    plan = await write.prepare_add(rows(h, "clean"), {"exact"})
+    os.mkfifo(h / "clean" / "late")
+    before = snapshot(scratch)
+    done = await ran(write, plan)
+    assert (done.outcome, done.error) == ("refused", f"~/clean {holds}late")
+    assert snapshot(scratch) == before
+
+    assert "exact" in (await write.read_add(rows(h, "fine"))).offered
+    done = await ran(write, await write.prepare_add(rows(h, "fine"), {"exact"}))
+    assert (done.outcome, done.state) == ("ok", "committed"), done.error
+    done = await ran(write, await write.prepare_add(rows(h, "top")))  # without exact: harmless
+    assert (done.outcome, done.state) == ("ok", "committed"), done.error
+    assert sources(scratch) == {"exact_fine/f", "top/f"}
+    assert scratch.run("status").stdout == ""
 
 
 @requires_chezmoi

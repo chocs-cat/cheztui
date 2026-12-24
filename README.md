@@ -142,7 +142,9 @@ ignores, and the detail shows a file's contents, masked as elsewhere. `a` adds
 the entry, or every selected one, in one commit: a picker offers the flags they
 can all take (template, encrypt, create, exact, follow), and the preview warns
 about a secret chezmoi finds, or a file `secrets.always_mask` covers that would
-go in unencrypted. `i` ignores the entry instead. The view scans only while it
+go in unencrypted. An entry reached through a symlinked directory is left out,
+and `exact` isn't offered for a directory holding a pipe or a socket: either
+would leave chezmoi stuck. `i` ignores the entry instead. The view scans only while it
 is showing; `g` scans again.
 
 ### Scripted edits
@@ -157,7 +159,9 @@ for the ops reference, refusals and JSON contract.
 
 `add` takes one unmanaged file or directory, with `--template` and `--encrypt`
 when needed. It previews the addition and refuses managed paths or directories
-containing managed entries, so adoption cannot overwrite an existing source.
+containing managed entries, so adoption cannot overwrite an existing source. It
+also refuses a path reached through a symlinked directory, which chezmoi can't
+add.
 
 ## Agent skill
 

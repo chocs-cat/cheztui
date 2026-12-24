@@ -157,6 +157,9 @@ refusals are its safety: do what each one asks, never look for a way past it.
   commit, stash or delete them to get a clean tree.
 - **chezmoi's `edit.command` is set**: chezmoi would open the user's editor
   instead of cheztui's. Tell the user; don't change their chezmoi config.
+- **Reached through a symlink** (`… is reached through a symlink: ~/.local`):
+  chezmoi can't add a path below a symlinked directory. Tell the user, and ask
+  whether to add the file at its real path instead.
 - **Not a regular file, an external, not UTF-8**: `cheztui edit` changes one
   text file. Tell the user.
 

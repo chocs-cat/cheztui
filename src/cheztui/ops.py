@@ -798,7 +798,10 @@ async def unmanaged_body(
         return DriftBody(f"(binary, {len(data)} bytes)", False)
     if reveal:
         return DriftBody(_decode(data), False)
-    done = Masker(secrets, dest_dir).mask(_decode(data), entry.target)
+    masker = Masker(secrets, dest_dir)
+    # Under a symlinked directory, a glob may name the file by its real path.
+    whole = any(map(masker.masks_whole, _behind(entry.target, dest_dir)))
+    done = masker.mask(_decode(data), entry.target, whole=whole)
     return DriftBody(done.text, done.masked)
 
 
@@ -1571,6 +1574,9 @@ class WriteOps:
             pf = await self.preflight()
             if pf.blocked:
                 return Refusal("the source tree has uncommitted changes", pf.stray)
+            through = _through_a_symlink(target, pf.dest_dir)
+            if through is not None:
+                return Refusal(f"{name} is {through}")
             masker = self.masker(pf)
             chosen: set[AddFlag] = set()
             chosen |= {"template"} if template else set()
@@ -1651,8 +1657,9 @@ class WriteOps:
         """Why what the command names can't be added or ignored now, or None.
 
         Asked again just before it runs: `chezmoi add` overwrites the source of
-        an entry that has become managed, and `--exact` can make an unmanaged
-        parent exact (DEC-52).
+        an entry that has become managed, writes half of one reached through a
+        symlink, and `--exact` can make an unmanaged parent exact (DEC-52) or
+        take in a file chezmoi then fails on (spec §6 *Add*, *Add's flags*).
         """
         managed = await self.chezmoi.managed(targets=command.targets)
         now = sorted(
@@ -1662,12 +1669,45 @@ class WriteOps:
         )
         if now:
             return f"chezmoi manages {some([display_target(t) for t in now])} now"
+        if command.action != "add":
+            return None
+        for target in command.targets:
+            through = _through_a_symlink(target, pf.dest_dir)
+            if through is not None:
+                return f"{display_target(target)} is {through}"
         if "--exact" in command.argv[len(self.chezmoi.argv()) :]:
             own = await self._with_a_source()
             for target in command.targets:
                 if not _parent_managed(target, own, pf):
                     return f"chezmoi doesn't manage {display_target(target.parent)} now"
+                reason = await self._cant_be_exact(target, pf)
+                if reason is not None:
+                    return f"{display_target(target)} {reason}"
         return None
+
+    async def _cant_be_exact(self, directory: Path, pf: Preflight) -> str | None:
+        """What in an unmanaged directory would make every later `chezmoi status`
+        and `apply` fail if it were exact, or None (spec §6 *Add's flags*)."""
+        try:
+            found = await asyncio.to_thread(_special_files, directory)
+        except OSError as e:
+            return f"can't take exact: can't check what is in it: {e.strerror}"
+        if not found:
+            return None
+        # `chezmoi unmanaged` never lists these, so only adding says which are ignored.
+        done = await self._add_dry_run(directory, ())
+        said = "\n" + _decode(done.stderr)
+
+        def ignored(path: Path) -> bool:
+            above = [p for p in (path, *path.parents) if p.is_relative_to(directory)]
+            return done.returncode == 0 and any(
+                f"\n{_IGNORING}{p.relative_to(pf.dest_dir)}\n" in said for p in above
+            )
+
+        names = [_one_line(str(p.relative_to(directory))) for p in found if not ignored(p)]
+        if not names:
+            return None
+        return f"can't take exact: it holds a pipe, a socket or a device: {some(sorted(names))}"
 
     async def _with_a_source(self) -> set[Path]:
         """The managed entries with a source of their own, so no directory that is
@@ -1690,6 +1730,11 @@ class WriteOps:
             links = any(t.is_symlink() for t in found.taken)
             if links and "follow" not in shared:
                 shared -= FILE_FLAGS  # a symlink takes them only along with `follow`
+            if "exact" in shared:
+                for target in found.taken:
+                    if await sanitized(self._cant_be_exact(target, pf), None, whole=True):
+                        shared.discard("exact")
+                        break
             if "encrypt" in shared and not await self.chezmoi.encrypts():
                 shared.discard("encrypt")
             offered = tuple(flag for flag in ADD_FLAGS if flag in shared)
@@ -1721,13 +1766,22 @@ class WriteOps:
                 if unfit:
                     ready[i] = _left_out(e, f"it can't take {', '.join(sorted(unfit))}")
                     continue
-                if e.target.is_symlink() and FILE_FLAGS & {*flags} and "follow" not in flags:
-                    raise ValueError("a symlink takes a file's flags only along with follow")
+                alone = FILE_FLAGS & {*flags} if "follow" not in flags else set()
+                if alone and e.target.is_symlink():
+                    why = f"a symlink takes {', '.join(sorted(alone))} only along with follow"
+                    ready[i] = _left_out(e, why)
+                    continue
+                if "exact" in flags:
+                    reason = await sanitized(self._cant_be_exact(e.target, pf), None, whole=True)
+                    if reason is not None:
+                        ready[i] = _left_out(e, reason)
+                        continue
                 masking, always = await self._add_masking(e.target, flags, masker)
                 done = await self._add_dry_run(e.target, arguments)
                 stderr = _decode(done.stderr)
-                secrets, ignored, other = _add_warnings(stderr, e.target)
-                if secrets:
+                said = _add_warnings(stderr, e.target)
+                # A failure's own error is always one more message of no known form.
+                if said.secrets or said.unplaced > (done.returncode != 0):
                     masking = (*masking, "secret")
                 whole = bool(masking)
                 if done.returncode != 0:
@@ -1738,7 +1792,7 @@ class WriteOps:
                         error=masker.mask(error, e.target, whole=whole).text,
                         diagnostic=masker.mask(stderr, e.target, whole=whole).text,
                     )
-                other = [mask_diagnostic(masker, line, whole=whole) for line in other]
+                other = [mask_diagnostic(masker, line, whole=whole) for line in said.other]
                 if not done.stdout:
                     why = f": {other[-1]}" if other else ""
                     ready[i] = _left_out(e, f"chezmoi would add nothing{why}")
@@ -1748,11 +1802,11 @@ class WriteOps:
                 found = [
                     # chezmoi's own words for the rule that matched, never the match.
                     f"chezmoi found a possible secret: {mask_diagnostic(masker, line, whole=False)}"
-                    for line in secrets
+                    for line in said.secrets
                 ]
                 warnings += _few(found)
-                if ignored:
-                    warnings.append(f"leaves out what is ignored: {some(ignored)}")
+                if said.ignored:
+                    warnings.append(f"leaves out what is ignored: {some(said.ignored)}")
                 diff = masker.mask(_decode(done.stdout), e.target, diff=True, whole=whole).text
                 ready[i] = replace(e, diff=diff, masking=masking, warnings=(*warnings, *other))
             left = {e.target for e in ready if e.excluded is not None}
@@ -1811,8 +1865,11 @@ class WriteOps:
                 return "chezmoi manages it now"
             if any(m.is_relative_to(target) for m in managed):
                 return "chezmoi manages something in it now"
-            return eligibility(action, UnmanagedEntry(target, kind)) or (
-                None if target in listed else "chezmoi ignores it now"
+            through = _through_a_symlink(target, pf.dest_dir) if action == "add" else None
+            return (
+                through
+                or eligibility(action, UnmanagedEntry(target, kind))
+                or (None if target in listed else "chezmoi ignores it now")
             )
 
         entries = []
@@ -1963,16 +2020,9 @@ class WriteOps:
         roots = {t for t in external if not any(p in external for p in t.parents)}
         reasons = {}
         for target in targets:
-            link = next(
-                (
-                    p
-                    for p in reversed(target.parents)
-                    if p != pf.dest_dir and p.is_relative_to(pf.dest_dir) and p.is_symlink()
-                ),
-                None,
-            )
-            if link is not None:
-                reasons[target] = f"reached through a symlink: {display_target(link)}"
+            through = _through_a_symlink(target, pf.dest_dir)
+            if through is not None:
+                reasons[target] = through
                 continue
             if target not in own and os.path.lexists(target):
                 reasons[target] = "chezmoi doesn't manage what is at its path"
@@ -2971,9 +3021,33 @@ def _takes(target: Path, own: Collection[Path], pf: Preflight) -> set[AddFlag]:
         return set(FILE_FLAGS)
     if kind == "dir":
         return {*FILE_FLAGS, "exact"} if _parent_managed(target, own, pf) else set(FILE_FLAGS)
-    if kind == "symlink" and target.is_file():
+    # Not `Path.is_file`, which raises where the way to the file can't be searched.
+    if kind == "symlink" and os.path.isfile(target):  # noqa: PTH113
         return {*FILE_FLAGS, "follow"}
     return set()
+
+
+def _through_a_symlink(target: Path, dest_dir: Path) -> str | None:
+    """Why chezmoi can't write `target`: a directory above it, below the
+    destination, is a symlink. None when there is none."""
+    for path in reversed(target.parents):
+        if path != dest_dir and path.is_relative_to(dest_dir) and unmanaged_kind(path) == "symlink":
+            return f"reached through a symlink: {display_target(path)}"
+    return None
+
+
+def _special_files(directory: Path) -> list[Path]:
+    """The pipes, sockets and devices at any depth; a directory that can't be listed raises."""
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    return [
+        path
+        for root, _, files in os.walk(directory, onerror=fail, followlinks=False)
+        for path in (Path(root) / name for name in files)
+        if unmanaged_kind(path) == "other"
+    ]
 
 
 def _parent_managed(target: Path, own: Collection[Path], pf: Preflight) -> bool:
@@ -2994,12 +3068,13 @@ def _always_masked(target: Path, masker: Masker, follow: bool) -> list[Path]:
         path
         for root, _, files in os.walk(target, followlinks=False)
         for path in (Path(root) / name for name in files)
-        if masker.masks_whole(path) and not path.is_symlink() and path.is_file()
+        if masker.masks_whole(path) and unmanaged_kind(path) == "file"
     ]
 
 
 def _behind(link: Path, dest_dir: Path) -> list[Path]:
-    """Every path a symlink goes through to its file, as the globs would name it."""
+    """Every path a symlink, or one above it, goes through to its file, as the globs
+    would name it."""
     found = []
     path = link
     for _ in range(40):  # a loop ends too; the kernel gives up about there
@@ -3016,26 +3091,46 @@ def _behind(link: Path, dest_dir: Path) -> list[Path]:
     return found
 
 
-_SECRET_FOUND = re.compile(r"chezmoi: (/.*?):(\d+): (.*)")
-_IGNORING = "chezmoi: warning: ignoring "
+# A name can hold a line break or `:1: `, so the path is whatever comes before the last place.
+_SECRET_FOUND = re.compile(r"chezmoi: (/.*):(\d+): ([^\n]*)", re.DOTALL)
+_WARNING = "chezmoi: warning: "
+_IGNORING = f"{_WARNING}ignoring "
 
 
-def _add_warnings(stderr: str, target: Path) -> tuple[list[str], list[str], list[str]]:
-    """What `chezmoi add` says on stderr: the secrets it found, by place, with its
-    description of the rule; what it leaves out as ignored; anything else."""
-    secrets, ignored, other = [], [], []
-    for line in stderr.splitlines():
-        found = _SECRET_FOUND.fullmatch(line)
+@dataclass(frozen=True)
+class _AddWarnings:
+    """What `chezmoi add` says on stderr. Unmasked: transient (DEC-30)."""
+
+    secrets: list[str] = field(default_factory=list)  # by place, with the rule that matched
+    ignored: list[str] = field(default_factory=list)  # the names it leaves out
+    other: list[str] = field(default_factory=list)
+    unplaced: int = 0  # messages of no known form: one may be a secret found
+
+
+def _add_warnings(stderr: str, target: Path) -> _AddWarnings:
+    """Cut where a line starts with `chezmoi: `, never with `splitlines()`: a
+    message goes on over several lines when the name in it does. A name holding
+    that very start still cuts one in two, and neither half is then placed."""
+    said = _AddWarnings()
+    unplaced = 0
+    for message in re.split(r"\n(?=chezmoi: )", stderr.removesuffix("\n")):
+        found = _SECRET_FOUND.fullmatch(message)
         if found is not None:
             path = Path(found[1])
             inside = path != target and path.is_relative_to(target)
-            place = f"{path.relative_to(target)} line" if inside else "line"
-            secrets.append(f"{place} {found[2]} ({found[3].strip()})")
-        elif line.startswith(_IGNORING):
-            ignored.append(Path(line.removeprefix(_IGNORING)).name)
-        elif line.strip():
-            other.append(line.removeprefix("chezmoi: ").strip())
-    return secrets, ignored, other
+            place = f"{_one_line(str(path.relative_to(target)))} line" if inside else "line"
+            said.secrets.append(f"{place} {found[2]} ({found[3].strip()})")
+        elif message.startswith(_IGNORING):
+            said.ignored.append(_one_line(Path(message.removeprefix(_IGNORING)).name))
+        elif message.strip():
+            unplaced += not message.startswith(_WARNING)
+            lines = message.removeprefix("chezmoi: ").splitlines()
+            said.other.extend(line.strip() for line in lines if line.strip())
+    return replace(said, unplaced=unplaced)
+
+
+def _one_line(name: str) -> str:
+    return " ".join(name.splitlines())
 
 
 def _few(lines: Sequence[str], limit: int = 5) -> list[str]:

@@ -277,6 +277,10 @@ async def test_reading_a_body_never_waits_or_follows(tmp_path):
     os.mkfifo(tmp_path / "pipe")
     assert await read("file") == "text\n"
     assert "text" not in await read("file", always_mask=("**/file",))
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "file").write_text("text\n")
+    (tmp_path / "way").symlink_to("real")
+    assert "text" not in await read("way/file", always_mask=("~/real/*",))
     assert await read("binary") == "(binary, 3 bytes)"
     assert await read("big") == f"({ops.BODY_LIMIT + 1} bytes: too big to show)"
     for name, why in (("pipe", "isn't a regular file"), ("link", "can't read"), ("no", "No such")):

@@ -579,7 +579,8 @@ unmanaged entries, and the ignore rules in effect.
   source, as rendered on this machine, with the file it comes from. cheztui
   doesn't match patterns itself, so it doesn't list what each rule hides.
 - **Detail:** size, mode and a file's contents, read from disk and masked by
-  the line-level rules and `always_mask`. Only a regular file is read, and one
+  the line-level rules and `always_mask`, whose globs match its real path too.
+  Only a regular file is read, and one
   past 256 KiB isn't shown.
 - **Keys**, which act on the selection as Files' do (DEC-48): `a` add (flag
   picker: template, encrypt, exact, follow, create) ·
@@ -592,7 +593,8 @@ unmanaged entries, and the ignore rules in effect.
   one commit. The preview shows chezmoi's secret warnings, and warns when a
   file matching `always_mask` would be added unencrypted, one inside a chosen
   directory or behind a followed symlink included; such a file is masked whole,
-  and so is an entry chezmoi finds a secret in. It also names what is left out
+  and so is an entry chezmoi finds a secret in, or says something of that
+  cheztui can't place, which a line break in a name can cause. It also names what is left out
   because it is ignored. An entry reached through a symlink below the
   destination is left out, naming the symlink: `chezmoi add` would add the
   symlink as a file and then fail to put the entry under it, leaving the source
