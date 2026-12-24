@@ -105,7 +105,8 @@ exist show a tab; a missing view's number does nothing (DEC-20).
   cancelled (DEC-37).
 - **List.** `/` filters by a case-insensitive substring of the displayed
   target. The selection is a set of targets that survives filtering and
-  refreshes; actions take only the selected rows the filter shows.
+  refreshes; actions take only the selected rows on screen, so never one the
+  filter or a collapsed directory hides (DEC-48).
 
 ## 5. Global behaviour
 
@@ -448,7 +449,8 @@ anything to any of them (DEC-42).
 - **Drift's actions** work here with the same keys, eligibility, preview and
   selection rules: `enter` default fix · `a` apply · `r` re-add · `m`/`M`
   merge · `e` edit · `d` full diff · `t` rendered template · `x` forget. Apply
-  all stays in Drift.
+  all stays in Drift. An entry that hasn't drifted has nothing to fix, apply,
+  re-add or merge, so those leave it out as in sync (DEC-48).
 - **Its own actions:** `v` view the contents (`chezmoi cat`) · `c` attributes ·
   `X` destroy (§5 *Destroy*) · `i` ignore · `o` edit the source without
   applying (`chezmoi edit <target>`, palette only). `space` stays the global
@@ -635,14 +637,15 @@ passed through to every chezmoi call, as given. They go before the command
 `--json` shapes are a contract: before 1.0, fields are only added, never
 renamed (DEC-19).
 
-- `status --json`: `{"rows": [{"target", "source", "direction",
-  "default_fix", "columns", "tags"}]}`. `target` is absolute; `source` is
-  the absolute source path, or `null` when the source no longer has the
-  entry (§6 Drift); `direction` is `you`, `src`, `both` or `run`;
-  `default_fix` is `apply`, `re-add` or `merge`; `columns` is chezmoi's two
-  status characters (`"MM"`, `" R"`); `tags` is a list from `tmpl`, `enc`,
-  `exec`, `link`, `ext`, `dir`, in that order. Rows are in the Drift view's
-  sort order. Exit 0 whether or not anything drifted.
+- `status --json`: `{"rows": [{"target", "source", "direction", "default_fix",
+  "columns", "tags"}]}`. `target` is absolute; `source` is the absolute source
+  path, or `null` when the entry has no source of its own: the source no
+  longer has it (§6 Drift), it is an external or part of one, or it is a
+  directory that only holds externals (DEC-47); `direction` is `you`, `src`,
+  `both` or `run`; `default_fix` is `apply`, `re-add` or `merge`; `columns` is
+  chezmoi's two status characters (`"MM"`, `" R"`); `tags` is a list from
+  `tmpl`, `enc`, `exec`, `link`, `ext`, `dir`, in that order. Rows are in the
+  Drift view's sort order. Exit 0 whether or not anything drifted.
 - `verify --json`: `{"verified": bool, "failing": [target, …]}`, where
   `failing` is every status row whose second column is set, scripts
   included, as absolute targets in the Drift view's sort order. Exit 0 when

@@ -650,3 +650,30 @@ repo has no copy of. Writing the rule and deleting the local copy under one
 confirmation was the alternative.
 
 *Where:* `docs/spec.md` §6 (Adopt, Drift).
+
+## DEC-47: `source` is null for an entry with no source of its own (2026-12)
+
+For an external, what it unpacks, and a directory that exists only to hold
+one, chezmoi's metadata gives a source path that doesn't exist (observed
+with chezmoi 2.60 and 2.71). `status --json` and `files --json` print `null`
+instead, and the views show no source. Passing chezmoi's path through would
+send an agent to a missing file; making only `files` print `null` would have
+the two commands disagree about one entry. What has a source comes from
+`chezmoi managed --exclude=externals`, never from looking for the file; the
+user's own file inside an archive's directory is listed there and keeps its
+path.
+
+*Where:* `docs/spec.md` §7.
+
+## DEC-48: Files actions skip rows that are hidden or in sync (2026-12)
+
+A selected row inside a collapsed directory keeps its selection, but no action
+takes it, the same rule as for a row the filter hides. Acting on it was the
+alternative, and could forget or destroy something not on screen.
+
+Drift only ever lists drifted rows; Files also lists the rest. Fixing,
+applying, re-adding or merging an entry that is in sync changes nothing, so
+those leave it out with that reason instead of running chezmoi for no result.
+Applying a directory still doesn't apply what is in it (DEC-28).
+
+*Where:* `docs/spec.md` §4 (List), §6 (Files).
