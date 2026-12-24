@@ -81,6 +81,8 @@ and the rest), so for those `WriteOps` writes the file, checks that chezmoi
 can still read its source, then commits that one file through `chezmoi git`
 (spec §5 *Special files*, DEC-43). `prepare_special(file)` plans an edit in
 the user's editor; it executes like any interactive write.
+`prepare_ignore(rows)` plans ignore rules, previewed as the file's diff; one
+that chezmoi rejects, or that leaves its target managed, is taken back out.
 
 Plans and results hold masked text only: raw chezmoi output stays inside
 the write path. The scripted CLI commands and the Drift view's actions

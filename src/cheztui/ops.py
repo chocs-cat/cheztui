@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -43,7 +44,7 @@ from cheztui.edit import Spec, SpecError, apply_spec, sha256, split_lines, unifi
 from cheztui.git import Commit, Git, GitError, GitFailed
 from cheztui.runner import Completed, Runner, run_subprocess
 from cheztui.secrets import Masker, calls_secret_function
-from cheztui.special import SpecialFile, editor_argv
+from cheztui.special import SpecialFile, editor_argv, ignore_file, rule, with_rules
 
 Direction = Literal["you", "src", "both", "run"]
 Kind = Literal["file", "dir", "symlink", "script", "remove"]
@@ -658,7 +659,8 @@ Action = Literal[
     "edit-source",
     "merge",
     "add",
-    "edit-special",  # not one chezmoi command (spec §5 Special files)
+    "edit-special",  # these two aren't one chezmoi command (spec §5 Special files)
+    "ignore",
 ]
 
 # The arguments after the global flags and before the targets (spec §5 Drift
@@ -748,17 +750,33 @@ class Preflight:
 
 
 @dataclass(frozen=True)
+class Rules:
+    """Lines to add at the end of a rules file, if it is still what was previewed."""
+
+    file: Path
+    before: str | None  # the previewed file's sha256; None: there was none
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class WriteCommand:
-    """One chezmoi call: exact argv, run without a shell (spec §5 Preparation and execution)."""
+    """One chezmoi call: exact argv, run without a shell (spec §5 Preparation and execution).
+
+    Adding rules has no command, so no argv: `rules` says what is written.
+    """
 
     action: Action
     targets: tuple[Path, ...]
     argv: tuple[str, ...]  # the full argv, global flags included
     interactive: bool
     env: tuple[tuple[str, str], ...] = ()
+    rules: Rules | None = None
 
     @property
     def display(self) -> str:
+        """What a preview says will run."""
+        if self.rules is not None:
+            return f"add to {display_target(self.rules.file)}: {'  '.join(self.rules.lines)}"
         return shlex.join(self.argv)
 
 
@@ -784,6 +802,7 @@ _NOTES: dict[Action, str] = {
     "destroy": "Deletes it from this machine, the source and chezmoi's state."
     " Other machines keep their copy.",
     "chattr": "Only the source changes; the target follows on the next apply.",
+    "ignore": "chezmoi leaves it alone from now on. The target and its source both stay.",
 }
 
 
@@ -922,6 +941,7 @@ VERBS: dict[Action, str] = {
     "merge": "merged",
     "add": "added",
     "edit-special": "edited",
+    "ignore": "ignored",
 }
 
 
@@ -1885,6 +1905,112 @@ class WriteOps:
                 prefix=tuple(self.chezmoi.argv()),
             )
 
+    async def prepare_ignore(self, rows: Sequence[FileEntry]) -> WritePlan:
+        """Add an ignore rule for each entry (spec §5 *Rules*, §6 Files *Ignore*).
+
+        One write of one file, so every entry's diff is the file's. A
+        directory's rule takes everything in it, so what is chosen inside
+        one gets no rule of its own.
+        """
+        rows = _by_target(rows)
+        async with self._lock:
+            pf = await self.preflight()
+            entries = [_ignore_entry(row) for row in rows]
+            plan = WritePlan(pf, tuple(entries), prefix=tuple(self.chezmoi.argv()))
+            if pf.blocked:
+                return plan
+            root = await sanitized(self.chezmoi.source_path(), None, whole=True)
+            managed = await sanitized(self.chezmoi.managed(), None, whole=True)
+            targets = sorted(m.absolute for m in managed.values())
+            inside = {row.target: [t for t in targets if row.target in t.parents] for row in rows}
+            taken = {e.target for e in entries if e.excluded is None and e.target in targets}
+            dirs = {r.target for r in rows if r.kind == "dir" or inside[r.target]} & taken
+            file = ignore_file(root)
+            whole = self.masker(pf).masks_whole(file)
+            lines, chosen = [], []
+            for i, (e, row) in enumerate(zip(entries, rows, strict=True)):
+                under = next((p for p in reversed(row.target.parents) if p in dirs), None)
+                if row.target not in targets:
+                    e = replace(e, selected=False, excluded="chezmoi doesn't manage it now")
+                elif under is not None:
+                    e = replace(e, selected=True, excluded=None, implied_by=under)
+                elif e.excluded is None:
+                    chosen.append(row.target)
+                    lines.append(rule(row.relative, everything_in_it=row.target in dirs))
+                    if inside[row.target]:
+                        names = some([str(t.relative_to(row.target)) for t in inside[row.target]])
+                        e = replace(e, warnings=(f"with everything in it: {names}",))
+                if e.excluded is None and whole:
+                    e = replace(e, masking=("always_mask",))
+                entries[i] = e
+            plan = replace(plan, entries=tuple(entries))
+            if not lines:
+                return plan
+            try:
+                old = _rules_file(file)
+            except OSError as e:
+                return replace(plan, error=f"can't use {file.name}: {e.strerror}")
+            name = _in_tree(file, pf.working_tree)
+            diff = unified_diff(_decode(old or b""), _decode(with_rules(old or b"", lines)), name)
+            diff = self.masker(pf).mask(diff, file, diff=True, whole=whole).text
+            rules = Rules(file, _digest(old), tuple(lines))
+            return replace(
+                plan,
+                entries=tuple(e if e.excluded else replace(e, diff=diff) for e in entries),
+                commands=(WriteCommand("ignore", tuple(chosen), (), False, rules=rules),),
+            )
+
+    async def _add_rules(
+        self, command: WriteCommand, rules: Rules, pf: Preflight, mask: Callable[[str], str]
+    ) -> CommandResult:
+        """Write the rules, check them, then commit. One chezmoi rejects, or that
+        leaves its target managed, takes them all back out."""
+        file = rules.file
+        failed = CommandResult(command, "failed")
+        try:
+            old = _rules_file(file)
+        except OSError as e:
+            return _refused(command, f"can't use {file.name}: {mask(e.strerror or str(e))}")
+        if _digest(old) != rules.before:
+            return _refused(command, f"{file.name} changed after the preview")
+        if self.chezmoi.dry_run:
+            return CommandResult(command, "dry run")
+        new = with_rules(old or b"", rules.lines)
+        try:
+            file.write_bytes(new)
+            stopped = await self._ineffective(command.targets)
+        except (ChezmoiError, OSError) as e:
+            stopped = _Stopped("can't add the rule", str(e), str(e))
+        except BaseException:
+            _put_back(file, old, new)
+            raise
+        if stopped is not None:
+            return stopped.result(failed, mask, _put_back(file, old, new))
+        if pf.auto_commit:
+            stopped = await self._commit(file, pf)
+            if stopped is not None:
+                return stopped.result(failed, mask)
+        return CommandResult(command, "ok", returncode=0)
+
+    async def _ineffective(self, targets: Sequence[Path]) -> _Stopped | None:
+        """Why the rules just written don't do their work, or None."""
+        try:
+            managed = await self.chezmoi.managed()
+        except ChezmoiFailed as e:
+            why = _first_error(e.stderr) or str(e)
+            return _Stopped("chezmoi can't read its source with the rule", why, e.stderr)
+        still = sorted(
+            m.absolute
+            for m in managed.values()
+            if any(m.absolute == t or t in m.absolute.parents for t in targets)
+        )
+        if not still:
+            return None
+        names = some([display_target(t) for t in still])
+        return _Stopped(
+            f"chezmoi still manages {names}: another rule wins, such as one starting with !", "", ""
+        )
+
     async def _edit_special(
         self,
         command: WriteCommand,
@@ -2088,6 +2214,12 @@ class WriteOps:
             result = await self._edit_special(command, pf, runner, env, mask)
             result = await self._collect(result, git, before, mask)
             return _own_state(result, command.targets[0], pf)
+        if command.rules is not None:
+            result = await self._add_rules(command, command.rules, pf, mask)
+            if result.outcome == "refused":
+                return result
+            result = await self._collect(result, git, before, mask)
+            return _own_state(result, command.rules.file, pf)
         args = command.argv[len(plan.prefix) :]
         try:
             done = await self.chezmoi.run(*args, check=False, runner=runner, env=env)
@@ -2171,7 +2303,8 @@ class _Stopped:
     ) -> CommandResult:
         """The failure, with only what came from a command masked."""
         then = then or self.then
-        error = f"{self.what}: {mask(self.why)}" + (f"; {then}" if then else "")
+        error = self.what + (f": {mask(self.why)}" if self.why else "")
+        error += f"; {then}" if then else ""
         return replace(failed, error=error, stderr=mask(self.output))
 
 
@@ -2196,6 +2329,36 @@ def _contents(path: Path) -> bytes | None:
         return path.read_bytes()
     except FileNotFoundError:
         return None
+
+
+def _rules_file(path: Path) -> bytes | None:
+    """`_contents`, but only of a regular file: writing would follow a symlink."""
+    if path.is_symlink():
+        raise OSError(errno.ELOOP, "it is a symlink")
+    return _contents(path)
+
+
+def _digest(data: bytes | None) -> str | None:
+    return None if data is None else _sha256(data)
+
+
+def _put_back(file: Path, old: bytes | None, new: bytes) -> str:
+    """Take the rules back out, byte for byte, and say what is on disk.
+
+    A file someone else has changed since is theirs, and left alone.
+    """
+    try:
+        now = _contents(file)
+        # A write that failed part-way leaves the start of `new`.
+        if now is not None and not new.startswith(now):
+            return f"{file.name} changed meanwhile, so the rule may still be in it, uncommitted"
+        if old is None:
+            file.unlink(missing_ok=True)
+        elif now != old:
+            file.write_bytes(old)
+    except OSError as e:
+        return f"taking it back out of {file.name} failed: {e.strerror}"
+    return f"{file.name} is as it was"
 
 
 def _in_tree(path: Path, working_tree: Path) -> str:
@@ -2243,6 +2406,8 @@ def eligibility(action: Action, row: ActionRow) -> str | None:
     """
     if action == "chattr":
         return _attributes_eligibility(row)
+    if action == "ignore":
+        return "its name has a line break" if "\n" in str(row.target) else None
     row = _action_row(row)
     if isinstance(row, FileEntry) and action in ("apply", "re-add", "merge"):
         return "in sync"
@@ -2302,6 +2467,18 @@ def _attribute_entry(row: FileEntry) -> WriteEntry:
         target=row.target,
         source=row.source,
         action="chattr",
+        selected=excluded is None,
+        excluded=excluded,
+        direction=row.drift,
+    )
+
+
+def _ignore_entry(row: FileEntry) -> WriteEntry:
+    excluded = eligibility("ignore", row)
+    return WriteEntry(
+        target=row.target,
+        source=row.source,
+        action="ignore",
         selected=excluded is None,
         excluded=excluded,
         direction=row.drift,

@@ -266,9 +266,13 @@ files, so cheztui writes them in the source itself, on the same write path:
   right (DEC-51). The commit takes the file as the editor leaves it, the
   earlier change included. Every other write is still blocked.
 - **Rules.** A rule cheztui adds matches that one path (and, for a directory,
-  everything in it), whatever characters the path holds; a path that can't be
-  written so is refused. Rules go in the source root's file, which is created
-  if missing. If chezmoi still manages the path once an ignore rule is in (a
+  everything in it: `dir/**`, which unlike `dir` takes an external inside it),
+  whatever characters the path holds; a path that can't be written so (one
+  with a line break) is refused. Rules go at the end of the source root's
+  file, which is created if missing, or of its `.tmpl` form when only that is
+  there; a symlink is refused. If the file is no longer what was previewed,
+  nothing is written. Rules added together are written, and taken back out,
+  together. If chezmoi still manages the path once an ignore rule is in (a
   `!` rule wins over it, for one), the rule is taken back out and the error
   says so. A rule is removed only when exactly one line of its file is that
   rule as rendered; one a template computes is refused, pointing at editing
