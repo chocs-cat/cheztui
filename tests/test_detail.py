@@ -13,7 +13,15 @@ import pytest
 
 from cheztui.chezmoi import ChezmoiFailed
 from cheztui.config import Config, SecretsConfig
-from cheztui.ops import DriftRow, cut_context, drift, drift_body, masking_reasons
+from cheztui.ops import (
+    DriftRow,
+    WriteOps,
+    cut_context,
+    drift,
+    drift_body,
+    files,
+    masking_reasons,
+)
 from cheztui.runner import Completed
 from cheztui.secrets import MASK, Masker
 from tests.conftest import Scratch, requires_chezmoi
@@ -431,3 +439,46 @@ async def test_live_rendered_template(scratch: Scratch):
     assert body.text == "TMPL\nMORE\n"
     diff = await drift_body(chezmoi, SecretsConfig(), row_, scratch.home, context=0)
     assert diff.text.endswith("@@ -1,0 +2 @@\n+MORE\n")
+
+
+@requires_chezmoi
+async def test_live_every_kind_of_template_is_tagged_and_masked_whole(scratch: Scratch):
+    # #98: `managed --include=templates` lists no script, symlink or `modify_` template.
+    scratch.config.write_text('[secret]\n    command = "echo"\n')
+    source, home = scratch.source, scratch.home
+    (source / "dot_file.tmpl").write_text('{{ secret "one" }}\n')
+    (source / "symlink_dot_link.tmpl").write_text('{{ secret "one" }}\n')
+    (source / "modify_dot_mod.tmpl").write_text('#!/bin/sh\necho {{ secret "one" }}\n')
+    scratch.run("apply", "--force")
+    for name in (".file", ".mod"):
+        (home / name).write_text("mine\n")
+    (home / ".link").unlink()
+    (home / ".link").symlink_to("mine")
+    (source / "run_t.sh.tmpl").write_text('#!/bin/sh\n: {{ secret "one" }}\n')
+    (source / "run_plain.sh").write_text("#!/bin/sh\n: one\n")
+    scratch.commit_all("initial")
+
+    chezmoi = scratch.chezmoi()
+    rows = {r.target.name: r for r in (await drift(chezmoi)).rows}
+    assert {n: (r.default_fix, r.tags) for n, r in rows.items()} == {
+        ".file": ("merge", ("tmpl",)),
+        ".mod": ("merge", ("tmpl",)),
+        ".link": ("apply", ("tmpl", "link")),  # merge needs a file on both sides
+        "t.sh": ("apply", ("tmpl",)),
+        "plain.sh": ("apply", ()),
+    }
+    assert {e.target.name: e.tags for e in await files(chezmoi)} == {
+        n: r.tags for n, r in rows.items()
+    }
+
+    config = Config(scratch.root / "cheztui.toml")
+    plan = await WriteOps(chezmoi, config).prepare("apply", list(rows.values()))
+    previews = {e.target.name: e.diff or "" for e in plan.entries}
+    for name, r in rows.items():
+        plain = name == "plain.sh"
+        shown = [previews[name]]
+        for rendered in (False, True):
+            body = await drift_body(chezmoi, config.secrets, r, home, context=3, rendered=rendered)
+            assert body.masked is not plain
+            shown.append(body.text)
+        assert all(("one" in text) is plain and text for text in shown), name

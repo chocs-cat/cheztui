@@ -8,6 +8,7 @@ they can't read raises `ChezmoiUnavailable`.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -348,6 +349,18 @@ class Chezmoi:
         if exclude:
             args.append(f"--exclude={','.join(exclude)}")
         return parse_managed(await self._text(*args, *map(str, targets)))
+
+    async def templates(self, targets: Sequence[str | Path] = ()) -> dict[str, ManagedEntry]:
+        """The managed entries whose source is a template, of any type.
+
+        `--include=templates` lists only those chezmoi makes a plain file of,
+        never a script, a symlink or a `modify_` file; `--exclude=templates`
+        leaves out every one (DEC-15).
+        """
+        every, others = await asyncio.gather(
+            self.managed(targets=targets), self.managed(targets=targets, exclude=["templates"])
+        )
+        return {relative: m for relative, m in every.items() if relative not in others}
 
     async def unmanaged(self, *targets: Path) -> list[Path]:
         """What chezmoi doesn't manage at or under `targets`, ignored entries left out.
