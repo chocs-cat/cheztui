@@ -1059,8 +1059,10 @@ src/cheztui/
   `tests/fake_chezmoi.py` and integration tests run the real binary against
   scratch dirs. A runner is an async callable `(argv, *, cwd=None, env=None,
   stdin=None)` returning the exit code, stdout and stderr as bytes; `env` is
-  merged over the process environment. The default one kills the child when
-  the awaiting task is cancelled (DEC-6); writes are protected from that (§5).
+  merged over the process environment. The default one is done once the child
+  has exited, with the output written by then; it doesn't wait for a helper the
+  child leaves running (#126). It kills the child when the awaiting task is
+  cancelled (DEC-6); writes are protected from that (§5).
   Front ends start their event loop with `runner.run`, which kills and waits for
   the processes still running when the command or the TUI ends (#93).
 - Interactive writes can take a front-end-supplied runner for terminal I/O;

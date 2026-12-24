@@ -9,6 +9,9 @@ runner.
 
 from __future__ import annotations
 
+import contextlib
+import os
+import signal
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -17,7 +20,7 @@ import pytest
 from textual.pilot import Pilot
 
 from cheztui.config import Config
-from cheztui.runner import Completed
+from cheztui.runner import Completed, run_subprocess
 from cheztui.secrets import MASK
 from cheztui.tui.app import CheztuiApp
 from cheztui.tui.screens import HelpScreen, SessionLogScreen
@@ -834,3 +837,40 @@ async def test_quitting_waits_for_the_running_write_and_prints_its_result(
         assert "it broke" in printed
     else:
         assert "applied ~/.tool (no commit)" in printed
+
+
+async def test_quitting_does_not_wait_for_a_helper_the_write_left_running(
+    tmp_path, root, capsys, monkeypatch
+):
+    app, fake, _ = drift_app(root, tmp_path)
+    pidfile, go = tmp_path / "helper", tmp_path / "go"
+    # chezmoi's part: start a helper that keeps the output open, then fail when told to.
+    script = (
+        f'sleep 40 & echo $! > "{pidfile}.new"; mv "{pidfile}.new" "{pidfile}"; '
+        f'while [ ! -e "{go}" ]; do sleep 0.01; done; echo "chezmoi: it broke" >&2; exit 1'
+    )
+
+    async def runner(argv: Sequence[str], **kwargs) -> Completed:
+        if subcommand(tuple(argv))[:1] == ("apply",) and "--dry-run" not in argv:
+            return await run_subprocess(["sh", "-c", script])
+        return await fake.chezmoi_runner(argv, **kwargs)
+
+    monkeypatch.setattr(app.chezmoi, "runner", runner)
+    try:
+        async with app.run_test() as pilot:
+            await settled(pilot)
+            await move_to(pilot, ".tool")
+            await pilot.press("a")
+            await until_modal(pilot)
+            await pilot.press("enter")
+            await until(pilot, pidfile.exists)
+            await pilot.press("q")
+            assert app.is_running
+            go.touch()
+            await until(pilot, lambda: not app.is_running)
+        os.kill(int(pidfile.read_text()), 0)  # the helper is still alive
+        assert "it broke" in capsys.readouterr().err
+    finally:
+        if pidfile.exists():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
