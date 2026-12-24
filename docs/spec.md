@@ -147,7 +147,8 @@ state reset, external refresh, edit, update) goes through one path (DEC-8):
    result per target. Apply and forget run with `--force`, in the dry run and
    for real: the modal is the confirmation, and without `--force` chezmoi
    stops to ask, which fails under `--no-tty` (DEC-16).
-3. **Confirm.** Enter runs; Esc cancels.
+3. **Confirm.** Enter runs; Esc cancels. A destroy also has to be typed
+   (*Destroy* below).
 4. **Result.** The outcome, the commit chezmoi made (the source repo's `HEAD`
    before and after), and the push state: `pushed` when `@{u}` contains the
    commit, `not pushed` otherwise, and `not committed` when the change is
@@ -219,7 +220,7 @@ empty target list never becomes an unscoped chezmoi call.
 
 **Destroy** (DEC-44) deletes the target from the destination, the source and
 chezmoi's state. Other machines keep their copy, and the preview says so. It
-is confirmed by typing, not by `enter` alone.
+is confirmed by typing `destroy`, not by `enter` alone.
 
 - `chezmoi destroy` on a directory deletes everything in it, and its dry run
   doesn't show the files chezmoi doesn't manage. So a directory holding
@@ -482,7 +483,8 @@ anything to any of them (DEC-42).
     one, it also drops the `.tmpl` (DEC-50).
   - It acts on the selection, like Drift's actions. It offers what every
     entry it takes can have; an attribute only some of them have shows as
-    mixed, and stays as it is on each unless the user sets it.
+    mixed, and stays as it is on each unless the user sets it. With nothing
+    changed, `enter` does nothing.
   - Only the source changes; the target follows on the next apply. The preview
     says when that apply would delete files (`exact` on a directory, `empty`
     removed from an empty file), and that removing `encrypted` puts the

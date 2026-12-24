@@ -4,17 +4,18 @@ Top to bottom: each command's `display` after `$ `; the entries grouped by
 action under its name; the stray-file warning; the current entry's masked
 diff, coloured and cut as in the detail. A blocked plan shows its reason
 instead and only closes. It runs nothing: `enter` dismisses with the plan
-(re-ticked for apply-all, `WritePlan.with_selection`), `esc` with None.
+(re-ticked for apply-all, `WritePlan.with_selection`), `esc` with None. A
+destroy also needs its word typed first (spec §5 Destroy).
 """
 
 from __future__ import annotations
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import ModalScreen
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from cheztui import ops
 from cheztui.ops import (
@@ -48,6 +49,8 @@ def entry_line(entry: WriteEntry, *, apply_all: bool) -> Content:
         parts += [" ", Content.styled(f"left out: {entry.excluded}", "$text-muted")]
     elif entry.implied_by is not None:
         parts.append(f" with {display_target(entry.implied_by)}")
+    for warning in entry.warnings:
+        parts += [" ", Content.styled(warning, "$warning")]
     return Content.assemble(*parts)
 
 
@@ -89,7 +92,10 @@ class PreviewModal(ModalScreen[WritePlan | None]):
         background: $block-cursor-background;
         text-style: $block-cursor-text-style;
     }
-    #preview-commands, #preview-entries, #preview-stray { margin-bottom: 1; }
+    #preview-commands, #preview-notes, #preview-entries, #preview-stray { margin-bottom: 1; }
+    #preview-typed { height: 1; margin-bottom: 1; }
+    #preview-typed > Static { width: auto; }
+    #preview-typed > Input { width: 1fr; }
     #preview-footer { height: 1; dock: bottom; }
     """
 
@@ -110,12 +116,14 @@ class PreviewModal(ModalScreen[WritePlan | None]):
         self.plan = plan
         self.context = context  # `ui.diff_context` (spec §6)
         self.current = 0
+        self.typed = None if plan.blocked else plan.confirm_word
 
     def compose(self) -> ComposeResult:
         with Vertical() as box:
             box.border_title = "Preview"
             with VerticalScroll(id="preview-body"):
                 yield Static(id="preview-commands", markup=False)
+                yield Static("\n".join(self.plan.notes), markup=False, id="preview-notes")
                 with Vertical(id="preview-entries"):
                     for title, indexes in headings(self.plan):
                         yield Static(title, markup=False, classes="heading")
@@ -123,9 +131,16 @@ class PreviewModal(ModalScreen[WritePlan | None]):
                             yield Static(id=f"entry-{i}", markup=False, classes="entry")
                 yield Static(id="preview-stray", markup=False)
                 yield Static(id="preview-diff", markup=False)
+            if self.typed:
+                with Horizontal(id="preview-typed"):
+                    yield Static(f"Type {self.typed} to run it: ", markup=False)
+                    yield Input(compact=True)
             yield Static(id="preview-footer", markup=False)
 
     def on_mount(self) -> None:
+        self.query_one("#preview-notes").display = bool(self.plan.notes) and not self.plan.blocked
+        if self.typed:
+            self.query_one(Input).focus()
         self._render_plan()
 
     # --- Rendering ------------------------------------------------------------------
@@ -172,7 +187,7 @@ class PreviewModal(ModalScreen[WritePlan | None]):
             keys = [
                 *([run] if self.plan.commands else []),
                 *([("space", "Tick")] if self.plan.apply_all else []),
-                ("j/k", "Move"),
+                ("↑/↓" if self.typed else "j/k", "Move"),
                 ("esc", "Cancel"),
             ]
         parts: list[Content | str] = []
@@ -221,7 +236,13 @@ class PreviewModal(ModalScreen[WritePlan | None]):
     def action_run(self) -> None:
         if self.plan.blocked or not self.plan.commands:
             return  # nothing ticked, or every row left out: `enter` does nothing
+        if self.typed and self.query_one(Input).value.strip() != self.typed:
+            return  # `enter` alone never destroys (spec §5 Destroy)
         self.dismiss(self.plan)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.action_run()
 
     def action_cancel(self) -> None:
         self.dismiss(None)

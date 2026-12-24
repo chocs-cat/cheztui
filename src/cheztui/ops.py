@@ -764,6 +764,11 @@ class WritePlan:
         return tuple(note for action, note in _NOTES.items() if action in actions)
 
     @property
+    def confirm_word(self) -> str | None:
+        """What has to be typed before it runs, or None when `enter` is enough (DEC-44)."""
+        return "destroy" if any(c.action == "destroy" for c in self.commands) else None
+
+    @property
     def needs_confirmation(self) -> bool:
         """Apply-all always does, even with nothing ticked, so its rows can be
         ticked; so does any other plan with a non-interactive action, even

@@ -41,7 +41,8 @@ it; `views/base.py` is the list and detail panes with the filter and the
 selection; `views/entry.py` adds what the views of chezmoi's entries share,
 Drift's actions and the detail's masked body and its reads; `drift.py` and
 `files.py` (the tree of everything managed) fill them; `widgets/diff.py` colours a unified diff by line
-kind, and `widgets/confirm.py` is the preview modal over a `WritePlan`;
+kind, `widgets/confirm.py` is the preview modal over a `WritePlan`, and
+`widgets/picker.py` the attribute picker;
 `screens.py` holds help, the palette and the session log, and
 `settings.py` the settings screen.
 
