@@ -17,7 +17,13 @@ from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from cheztui import ops
-from cheztui.ops import DIRECTION_LABELS, WriteEntry, WritePlan, display_target
+from cheztui.ops import (
+    DIRECTION_LABELS,
+    WriteEntry,
+    WritePlan,
+    action_name,
+    display_target,
+)
 from cheztui.tui.widgets.diff import diff_content
 
 NO_PREVIEW = "(no preview)"
@@ -51,14 +57,14 @@ def headings(plan: WritePlan) -> list[tuple[str, list[int]]]:
     With non-interactive entries before them, the merges run suspended after
     the modal's commands: `then merge, suspended:`.
     """
-    groups: list[tuple[str, list[int]]] = []
+    groups: list[tuple[ops.Action, list[int]]] = []
     for i, entry in enumerate(plan.entries):
         if not groups or groups[-1][0] != entry.action:
             groups.append((entry.action, []))
         groups[-1][1].append(i)
     mixed = any(e.action not in ops.INTERACTIVE for e in plan.entries)
     return [
-        ("then merge, suspended:" if action == "merge" and mixed else action, indexes)
+        ("then merge, suspended:" if action == "merge" and mixed else action_name(action), indexes)
         for action, indexes in groups
     ]
 

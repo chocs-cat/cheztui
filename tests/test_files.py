@@ -6,6 +6,8 @@ import json
 import tarfile
 from pathlib import Path
 
+import pytest
+
 from cheztui import ops
 from cheztui.chezmoi import DumpEntry, ManagedEntry
 from cheztui.cli import main
@@ -177,3 +179,36 @@ def test_live_files_of_an_empty_setup(scratch: Scratch, capsys):
     assert json.loads(capsys.readouterr().out) == {"files": []}
     assert main([*flags, "files"]) == 0
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    ("kind", "tags", "sourced", "takes"),
+    [
+        ("file", (), True, {"forget", "edit", "edit-source"}),
+        ("file", ("tmpl",), True, {"forget", "edit", "edit-source"}),
+        ("symlink", ("link",), True, {"forget", "edit", "edit-source"}),
+        ("dir", ("dir",), True, {"forget"}),
+        ("script", (), True, {"forget"}),
+        ("file", ("ext",), False, set()),
+        ("dir", ("dir",), False, set()),
+    ],
+    ids=["file", "template", "symlink", "dir", "script", "external", "holder"],
+)
+def test_what_an_entry_in_sync_takes(kind, tags, sourced, takes):
+    """Nothing to apply, re-add or merge (DEC-48); the rest follows the entry."""
+    item = ops.FileEntry(H / "x", "x", S / "x" if sourced else None, kind, tags)
+    actions: tuple[ops.Action, ...] = ("forget", "edit", "edit-source")
+    assert {a for a in actions if ops.eligibility(a, item) is None} == takes
+    for action in ("apply", "re-add", "merge"):
+        assert ops.eligibility(action, item) == "in sync"
+
+
+def test_a_drifted_entry_is_judged_as_its_drift_row(tmp_path):
+    row = ops.DriftRow(
+        tmp_path / "x", S / "x", "src", "apply", " M", ("tmpl",), "file", fix_overwrites=False
+    )
+    (tmp_path / "x").write_text("x\n")
+    item = ops.FileEntry(tmp_path / "x", "x", S / "x", "file", ("tmpl",), row)
+    for action in ("apply", "re-add", "merge", "forget", "edit", "edit-source"):
+        assert ops.eligibility(action, item) == ops.eligibility(action, row)
+    assert ops.eligibility("re-add", item) == "a template"

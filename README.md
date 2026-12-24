@@ -100,7 +100,11 @@ manages as a tree: `→` and `←` open and close a directory, drifted files car
 their direction and tags, a closed directory says when something inside has
 drifted, and `/` finds a file even in a closed directory. The detail shows the
 source file, attributes, size and last commit, then the diff for a drifted entry
-(`v` for its contents) or the contents, masked as in Drift.
+(`v` for its contents) or the contents, masked as in Drift. Drift's keys work
+here on any entry, with the same previews: an entry in sync has nothing to fix,
+apply, re-add or merge and is left out, and a row inside a closed directory is
+never acted on. `o`, in help and the palette, edits the source without applying
+it. Apply all stays in Drift.
 
 ### Scripted edits
 

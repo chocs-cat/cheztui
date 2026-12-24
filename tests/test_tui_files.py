@@ -22,6 +22,14 @@ from tests.conftest import Scratch, requires_chezmoi
 from tests.fake_chezmoi import FakeChezmoi
 from tests.test_chezmoi_reads import HOME, ROOT
 from tests.test_tui import TOKEN, make_app, settled, text
+from tests.test_tui_actions import (
+    Terminal,
+    live_app,
+    log_line,
+    until_modal,
+    writes,
+)
+from tests.test_tui_actions import settled as act_settled
 from tests.test_tui_screens import screen_text
 from tests.watching import eventually
 
@@ -99,7 +107,8 @@ async def test_one_and_two_switch_views_and_the_frame_follows(tmp_path):
         assert "Open" not in key_bar(app)  # the cursor is on a file
         await pilot.press("question_mark")
         assert isinstance(app.screen, HelpScreen)
-        assert screen_text(app).startswith("Files\n←/→")
+        assert screen_text(app).startswith("Files\n")
+        assert "←/→" in screen_text(app)
         await pilot.press("escape", "1")
         assert app.view is app.query_one(DriftView)
         assert key_bar(app) == drift_keys
@@ -483,3 +492,148 @@ async def test_live_last_commit(scratch: Scratch):
     assert found is not None
     assert found[0].subject == "first"  # the name is taken literally
     assert await ops.last_commit(scratch.source, scratch.source / "dot_new") is None
+
+
+# --- Drift's actions (spec §6 Files *Drift's actions*; DEC-29, DEC-42, DEC-48) ----------
+
+
+@pytest.fixture
+def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path / "scratch" / "home"))
+    return tmp_path / "scratch"
+
+
+def acting_app(root: Path, tmp_path: Path, **flags) -> tuple[CheztuiApp, FakeChezmoi, Terminal]:
+    fake = FakeChezmoi.drifted(root)
+    app = make_app(fake, tmp_path, **flags)
+    terminal = Terminal()
+    app.terminal_runner = terminal
+    return app, fake, terminal
+
+
+async def test_the_key_bar_shows_what_the_entry_takes(tmp_path, root):
+    app, *_ = acting_app(root, tmp_path)
+    async with app.run_test() as pilot:
+        await act_settled(pilot)
+        await pilot.press("2")
+        await go_to(pilot, ".mine")
+        assert key_bar(app).startswith("enter Fix  a Apply  r Re-add  m Merge  e Edit  d Full diff")
+        await go_to(pilot, ".link")  # in sync: nothing to fix
+        assert key_bar(app).startswith("e Edit  d Full diff  space Select")
+        await pilot.press("question_mark")
+        assert "Edit the source without applying" in screen_text(app)
+
+
+async def test_a_mixed_selection_applies_only_what_drifted(tmp_path, root):
+    app, fake, _ = acting_app(root, tmp_path)
+    async with app.run_test() as pilot:
+        await act_settled(pilot)
+        await pilot.press("2")
+        for name in (".link", ".tool"):
+            await go_to(pilot, name)
+            await pilot.press("space")
+        await pilot.press("a")
+        modal = await until_modal(pilot)
+        assert {e.target.name: e.excluded for e in modal.plan.entries} == {
+            ".link": "in sync",
+            ".tool": None,
+        }
+        await pilot.press("enter")
+        await act_settled(pilot)
+        assert writes(fake) == [
+            ("apply", "--force", "--recursive=false", str(root / "home" / ".tool"))
+        ]
+        assert files(app).selected == set()
+
+
+async def test_enter_on_an_entry_in_sync_does_nothing(tmp_path, root):
+    app, fake, _ = acting_app(root, tmp_path)
+    async with app.run_test() as pilot:
+        await act_settled(pilot)
+        await pilot.press("2")
+        await go_to(pilot, ".link")
+        await pilot.press("enter")
+        await act_settled(pilot)
+        assert app.screen is app.screen_stack[0]
+        assert fake.writes == []
+
+
+async def test_a_selected_row_in_a_collapsed_directory_is_not_acted_on(tmp_path, root):
+    app, *_ = acting_app(root, tmp_path)
+    async with app.run_test() as pilot:
+        await act_settled(pilot)
+        await pilot.press("2")
+        await go_to(pilot, ".dir")
+        await pilot.press("right", "j", "space", "k", "left")
+        await go_to(pilot, ".mine")
+        await pilot.press("space", "x")
+        modal = await until_modal(pilot)
+        assert [e.target.name for e in modal.plan.entries] == [".mine"]
+
+
+async def test_o_edits_the_source_in_the_terminal_without_applying(tmp_path, root):
+    app, _, terminal = acting_app(root, tmp_path)
+    async with app.run_test() as pilot:
+        await act_settled(pilot)
+        await pilot.press("2")
+        await go_to(pilot, ".link")
+        await pilot.press("o")
+        await act_settled(pilot)
+        assert [c[2:] for c in terminal.calls] == [
+            ("edit", "--apply=false", "--watch=false", str(root / "home" / ".link"))
+        ]
+        assert log_line(app) == "edited ~/.link (no commit)"
+
+
+async def test_o_launches_nothing_under_dry_run(tmp_path, root):
+    app, _, terminal = acting_app(root, tmp_path, dry_run=True)
+    async with app.run_test() as pilot:
+        await act_settled(pilot)
+        await pilot.press("2")
+        await go_to(pilot, ".link")
+        await pilot.press("o")
+        await act_settled(pilot)
+        assert terminal.calls == []
+        assert log_line(app) == "would edit ~/.link (dry run)"
+
+
+@requires_chezmoi
+async def test_live_fix_forget_and_edit_source_from_files(
+    scratch: Scratch, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("HOME", str(scratch.home))
+    editor = scratch.root / "editor"
+    editor.write_text('#!/bin/sh\necho "# edited" >> "$1"\n')
+    editor.chmod(0o755)
+    monkeypatch.setenv("EDITOR", str(editor))
+    monkeypatch.setenv("VISUAL", str(editor))
+    app = live_app(scratch)
+    # `o` must not apply even where chezmoi is configured to.
+    scratch.config.write_text(scratch.config.read_text() + "[edit]\n    apply = true\n")
+    async with app.run_test() as pilot:
+        await act_settled(pilot)
+        await pilot.press("2")
+
+        await go_to(pilot, ".tool")
+        await pilot.press("enter")
+        await until_modal(pilot)
+        await pilot.press("enter")
+        await act_settled(pilot)
+        assert (scratch.home / ".tool").read_text() == "#!/bin/sh\necho tool\necho more\n"
+
+        await go_to(pilot, ".dir")
+        await pilot.press("x")
+        modal = await until_modal(pilot)
+        assert [e.target.name for e in modal.plan.entries] == [".dir", "inner"]
+        await pilot.press("enter")
+        await act_settled(pilot)
+        assert ".dir" not in names(app)
+        assert (scratch.home / ".dir" / "inner").exists()
+
+        await go_to(pilot, ".mine")
+        before = (scratch.home / ".mine").read_text()
+        await pilot.press("o")
+        await act_settled(pilot)
+        assert (scratch.home / ".mine").read_text() == before
+        assert (scratch.source / "dot_mine").read_text() == "mine\n# edited\n"
+        assert log_line(app).startswith("edited ~/.mine → ")

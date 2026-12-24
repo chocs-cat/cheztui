@@ -293,6 +293,11 @@ class FileEntry:
         return self.row.direction if self.row is not None else None
 
 
+# What an action takes: a Drift row, or a managed entry, which Files also
+# lists when it is in sync (spec §6 Files; DEC-42, DEC-48).
+ActionRow = DriftRow | FileEntry
+
+
 def build_files(
     drift: Drift,
     managed: Mapping[str, ManagedEntry],
@@ -615,7 +620,7 @@ async def drift_body(
 
 # --- The write path (spec §5 Write flow; DEC-8, DEC-27 to DEC-30) ------------
 
-Action = Literal["apply", "re-add", "forget", "edit", "merge", "add"]
+Action = Literal["apply", "re-add", "forget", "edit", "edit-source", "merge", "add"]
 
 # The arguments after the global flags and before the targets (spec §5 Drift
 # command plans, DEC-16, DEC-28).
@@ -624,10 +629,13 @@ ACTION_ARGS: dict[Action, tuple[str, ...]] = {
     "re-add": ("re-add", "--recursive=false"),
     "forget": ("forget", "--force"),
     "edit": ("edit", "--apply"),
+    # The flags hold against `edit.apply` and `edit.watch` in chezmoi's config.
+    "edit-source": ("edit", "--apply=false", "--watch=false"),
     "merge": ("merge",),
     "add": ("add",),
 }
-INTERACTIVE: frozenset[Action] = frozenset({"edit", "merge"})  # DEC-4
+INTERACTIVE: frozenset[Action] = frozenset({"edit", "edit-source", "merge"})  # DEC-4
+ONE_TARGET: frozenset[Action] = frozenset({"edit", "edit-source"})
 PREVIEW_FLAGS = ("--dry-run", "--verbose", "--no-pager", "--color=false", "--use-builtin-diff")
 
 
@@ -792,9 +800,15 @@ VERBS: dict[Action, str] = {
     "re-add": "re-added",
     "forget": "forgot",
     "edit": "edited",
+    "edit-source": "edited",
     "merge": "merged",
     "add": "added",
 }
+
+
+def action_name(action: Action) -> str:
+    """The action as a message words it."""
+    return "edit" if action == "edit-source" else action
 
 
 def targets_text(targets: Sequence[Path]) -> str:
@@ -818,7 +832,7 @@ def outcome_line(
     """
     name = targets_text(targets)
     if dry_run:
-        return f"would {action} {name} (dry run)"
+        return f"would {action_name(action)} {name} (dry run)"
     if commit is not None:
         push = "pushed" if pushed else "not pushed"
         return f'{VERBS[action]} {name} → {commit.sha[:7]} "{commit.subject}" ({push})'
@@ -833,15 +847,13 @@ def command_line(result: CommandResult) -> str:
     """One command result's line (spec §6 *Result*'s table)."""
     command = result.command
     name = targets_text(command.targets)
+    verb = action_name(command.action)
     if result.outcome == "failed":
-        return f"✗ {command.action} {name} failed: {result.error}"
+        return f"✗ {verb} {name} failed: {result.error}"
     if result.outcome == "refused":
-        return f"✗ {command.action} {name} refused: {result.error}"
+        return f"✗ {verb} {name} refused: {result.error}"
     if result.reporting_error is not None:
-        return (
-            f"✗ {command.action} {name} ran, but reading the result failed: "
-            f"{result.reporting_error}"
-        )
+        return f"✗ {verb} {name} ran, but reading the result failed: {result.reporting_error}"
     return outcome_line(
         command.action,
         command.targets,
@@ -875,7 +887,9 @@ def report(result: WriteResult) -> ResultReport:
         entries.append((command_line(r), diagnostic))
     if not result.results:
         entries.append((f"✗ {result.refused}", None))
-    entries += [(f"not run: {c.action} {targets_text(c.targets)}", None) for c in result.unrun]
+    entries += [
+        (f"not run: {action_name(c.action)} {targets_text(c.targets)}", None) for c in result.unrun
+    ]
     if not result.results:
         return ResultReport(f"✗ {result.refused}", True, tuple(entries))
     line = "; ".join(command_line(r) for r in result.results)
@@ -884,7 +898,8 @@ def report(result: WriteResult) -> ResultReport:
 
 def left_out_line(entry: WriteEntry) -> str:
     """An excluded entry of an interactive plan, for the session log (spec §6)."""
-    return f"left out of {entry.action}: {display_target(entry.target)} ({entry.excluded})"
+    name = action_name(entry.action)
+    return f"left out of {name}: {display_target(entry.target)} ({entry.excluded})"
 
 
 _T = TypeVar("_T")
@@ -1277,32 +1292,36 @@ class WriteOps:
 
     # --- Preparation (spec §5 Drift command plans; DEC-16, DEC-28) ---------
 
-    async def prepare(self, action: Action, rows: Sequence[DriftRow]) -> WritePlan:
+    async def prepare(self, action: Action, rows: Sequence[ActionRow]) -> WritePlan:
         """One action over the selected rows (or the current row), in Drift order.
 
-        `edit` takes exactly one row; every other action is one command.
+        The two edits take exactly one row; every other action is one command.
         """
         rows = _deduplicated(rows)
-        if action == "edit" and len(rows) > 1:
+        if action in ONE_TARGET and len(rows) > 1:
             raise ValueError("edit takes one target")
         return await self._prepare([(action, rows)])
 
-    async def prepare_defaults(self, rows: Sequence[DriftRow]) -> WritePlan:
-        """Each row's default fix, grouped apply, re-add, merge (spec §5, DEC-28)."""
+    async def prepare_defaults(self, rows: Sequence[ActionRow]) -> WritePlan:
+        """Each row's default fix, grouped apply, re-add, merge (spec §5, DEC-28).
+
+        An entry in sync has none; it is listed under apply, left out (DEC-48).
+        """
         rows = _deduplicated(rows)
         fixes: tuple[Fix, ...] = ("apply", "re-add", "merge")
-        groups = [(fix, [r for r in rows if r.default_fix == fix]) for fix in fixes]
+        fix_of = {r.target: r.default_fix if isinstance(r, DriftRow) else "apply" for r in rows}
+        groups = [(fix, [r for r in rows if fix_of[r.target] == fix]) for fix in fixes]
         return await self._prepare([(fix, group) for fix, group in groups if group])
 
     async def prepare_apply_all(self, rows: Sequence[DriftRow]) -> WritePlan:
         """Every row, ticking `src→` and `run` but no deletion (DEC-16; #15 is still open)."""
-        rows = _deduplicated(rows)
+        rows = [r for r in _deduplicated(rows) if isinstance(r, DriftRow)]
         ticked = {r.target for r in rows if r.direction in ("src", "run") and not _deletes(r)}
         return await self._prepare([("apply", rows)], ticked=ticked)
 
     async def _prepare(
         self,
-        groups: Sequence[tuple[Action, Sequence[DriftRow]]],
+        groups: Sequence[tuple[Action, Sequence[ActionRow]]],
         *,
         ticked: set[Path] | None = None,
     ) -> WritePlan:
@@ -1565,7 +1584,7 @@ class WriteOps:
         else:
             stderr = _decode(done.stderr)
             failed = done.returncode != 0
-            error = short_error(stderr, command.action, done.returncode)
+            error = short_error(stderr, action_name(command.action), done.returncode)
             if command.action == "edit" and not command.interactive:
                 editor_errors = [
                     s.strip()
@@ -1618,17 +1637,36 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _deduplicated(rows: Sequence[DriftRow]) -> list[DriftRow]:
-    """One row per target, in Drift order (spec §5)."""
-    return sorted({r.target: r for r in reversed(rows)}.values(), key=_drift_order)
+def _action_row(row: ActionRow) -> ActionRow:
+    """A drifted managed entry acts as its Drift row."""
+    return row.row if isinstance(row, FileEntry) and row.row is not None else row
 
 
-def eligibility(action: Action, row: DriftRow) -> str | None:
+def _deduplicated(rows: Sequence[ActionRow]) -> list[ActionRow]:
+    """One row per target, in Drift order, then what is in sync (spec §5)."""
+
+    def order(row: ActionRow) -> tuple[int, str]:
+        if isinstance(row, DriftRow):
+            return _drift_order(row)
+        return (len(_DIRECTION_ORDER), str(row.target))
+
+    return sorted({r.target: _action_row(r) for r in reversed(rows)}.values(), key=order)
+
+
+def drifted(row: ActionRow) -> bool:
+    return isinstance(_action_row(row), DriftRow)
+
+
+def eligibility(action: Action, row: ActionRow) -> str | None:
     """Why `action` can't take `row`, or None (spec §5 Drift command plans, §6; DEC-28).
 
     From chezmoi's metadata and the destination's file type, never from
-    source names (DEC-13, DEC-15).
+    source names (DEC-13, DEC-15). An entry in sync has nothing to apply,
+    re-add or merge (DEC-48).
     """
+    row = _action_row(row)
+    if isinstance(row, FileEntry) and action in ("apply", "re-add", "merge"):
+        return "in sync"
     if action == "apply":
         return None
     if "ext" in row.tags:
@@ -1641,8 +1679,9 @@ def eligibility(action: Action, row: DriftRow) -> str | None:
         return "no target-state entry"
     if row.kind == "script":
         return "a script"
-    if action == "edit":
+    if action in ONE_TARGET:
         return None if row.kind in ("file", "symlink") else f"not a file or symlink ({row.kind})"
+    assert isinstance(row, DriftRow)  # re-add and merge: an entry in sync left above
     if row.kind == "dir":
         return "a directory"
     if row.kind == "symlink":
@@ -1667,18 +1706,19 @@ def _deletes(row: DriftRow) -> bool:
     return row.columns[1] == "D"
 
 
-def _entry(action: Action, row: DriftRow, ticked: set[Path] | None) -> WriteEntry:
+def _entry(action: Action, row: ActionRow, ticked: set[Path] | None) -> WriteEntry:
     excluded = eligibility(action, row)
+    direction = row.direction if isinstance(row, DriftRow) else None
     return WriteEntry(
         target=row.target,
         source=row.source,
         action=action,
         selected=excluded is None and (ticked is None or row.target in ticked),
         # Warned whatever the row's default fix (spec §5, DEC-16).
-        overwrites=action == "apply" and row.direction in ("you", "both"),
-        deletes=action == "apply" and _deletes(row),
+        overwrites=action == "apply" and direction in ("you", "both"),
+        deletes=action == "apply" and isinstance(row, DriftRow) and _deletes(row),
         excluded=excluded,
-        direction=row.direction,
+        direction=direction,
     )
 
 
@@ -1704,7 +1744,7 @@ def _commands(entries: Iterable[WriteEntry], prefix: tuple[str, ...]) -> tuple[W
     commands = []
     for action, targets in groups.items():
         # An empty group never becomes an unscoped chezmoi call.
-        batches = [[t] for t in targets] if action == "edit" else [targets] if targets else []
+        batches = [[t] for t in targets] if action in ONE_TARGET else [targets] if targets else []
         commands += [
             WriteCommand(
                 action,

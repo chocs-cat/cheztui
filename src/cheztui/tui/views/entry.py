@@ -23,6 +23,7 @@ from cheztui import ops
 from cheztui.chezmoi import ChezmoiConfig, ChezmoiError, ChezmoiFailed
 from cheztui.ops import DriftBody, DriftRow, FileEntry
 from cheztui.secrets import Masker
+from cheztui.tui.keys import Key
 from cheztui.tui.views.base import ListDetail
 from cheztui.tui.widgets.diff import diff_content
 
@@ -34,6 +35,53 @@ NO_DIFF = "(no diff)"
 EMPTY_CONTENTS = "(empty)"
 
 Row = TypeVar("Row")
+
+# Drift's actions, which both views take (spec §6 Drift *Keys*, §6 Files; DEC-42).
+TOGGLE = Key(
+    "t",
+    "Toggle the diff and the rendered output",
+    (("t", "toggle_rendered"),),
+    label="Rendered",
+    palette=True,
+)
+
+# The actions, in key-bar order; M, x and A are in help and the palette only
+# (spec §6 Drift, Keys and *Actions in the TUI*).
+FIX = Key("enter", "Default fix for the row", (("enter", "fix"),), label="Fix", palette=True)
+APPLY = Key("a", "Apply", (("a", "apply"),), label="Apply", palette=True)
+READD = Key(
+    "r",
+    "Re-add (not on templates, directories, symlinks or deleted targets)",
+    (("r", "re_add"),),
+    label="Re-add",
+    palette=True,
+)
+MERGE = Key(
+    "m",
+    "Merge in chezmoi's merge tool (not on directories, symlinks or rows with no target state)",
+    (("m", "merge"),),
+    label="Merge",
+    palette=True,
+)
+EDIT = Key("e", "Edit source", (("e", "edit"),), label="Edit", palette=True)
+FULL_DIFF = Key("d", "Full diff", (("d", "full_diff"),), label="Full diff", palette=True)
+MERGE_SELECTION = Key(
+    "M",
+    "Merge through the selection, one chezmoi merge call",
+    (("M", "merge_selection"),),
+    palette=True,
+)
+FORGET = Key("x", "Forget", (("x", "forget"),), palette=True)
+
+# What each write key prepares, over the targets or the current row (spec §6 *Prepare*).
+TARGETS: dict[str, ops.Action] = {
+    "apply": "apply",
+    "re_add": "re-add",
+    "forget": "forget",
+    "merge_selection": "merge",
+}
+CURRENT: dict[str, ops.Action] = {"edit": "edit", "merge": "merge", "edit_source": "edit-source"}
+WRITES = frozenset({*TARGETS, *CURRENT, "fix"})
 
 # The pane's body: a target, its contents (not the diff), revealed.
 BodyKey = tuple[Path, bool, bool]
@@ -216,6 +264,82 @@ class EntryView(ListDetail[Row], Generic[Row]):
         if self._config is not None:
             with contextlib.suppress(Exception):
                 self._config.cancel()
+
+    # --- The actions (spec §6 Drift, *Actions in the TUI*; DEC-35, DEC-42) -----------
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in WRITES or action == "full_diff":
+            return self.can_write(action)
+        return True
+
+    def _chosen(self) -> list[ops.ActionRow]:
+        """What an action over the selection takes, as `ops` knows it."""
+        return [item for row in self.targets() if (item := self.item(row)) is not None]
+
+    def _current_item(self) -> ops.ActionRow | None:
+        row = self.current()
+        return self.item(row) if row is not None else None
+
+    def can_write(self, action: str) -> bool:
+        """A key works when `ops.eligibility` admits a row it would take, and no
+        write is being prepared or run (spec §6 Keys)."""
+        if self.cheztui.writing is not None:
+            return False
+        if action in TARGETS:
+            return any(ops.eligibility(TARGETS[action], r) is None for r in self._chosen())
+        if action == "fix":
+            return any(map(ops.drifted, self._chosen()))
+        item = self._current_item()
+        if action in CURRENT:
+            return item is not None and ops.eligibility(CURRENT[action], item) is None
+        return item is not None  # d
+
+    def _prepare(self, action: str) -> None:
+        if not self.can_write(action):
+            return
+        writes = self.cheztui.writes
+        # The rows are taken now: a refresh landing while the plan is prepared
+        # doesn't change what it names (spec §6 *Prepare*).
+        if action in TARGETS:
+            rows = self._chosen()
+            self.cheztui.start_write(lambda: writes.prepare(TARGETS[action], rows))
+        elif action in CURRENT:
+            item = self._current_item()
+            assert item is not None
+            self.cheztui.start_write(lambda: writes.prepare(CURRENT[action], [item]))
+        else:
+            rows = self._chosen()
+            self.cheztui.start_write(lambda: writes.prepare_defaults(rows))
+
+    def action_fix(self) -> None:
+        self._prepare("fix")
+
+    def action_apply(self) -> None:
+        self._prepare("apply")
+
+    def action_re_add(self) -> None:
+        self._prepare("re_add")
+
+    def action_merge(self) -> None:
+        self._prepare("merge")
+
+    def action_edit(self) -> None:
+        self._prepare("edit")
+
+    def action_edit_source(self) -> None:
+        self._prepare("edit_source")
+
+    def action_merge_selection(self) -> None:
+        self._prepare("merge_selection")
+
+    def action_forget(self) -> None:
+        self._prepare("forget")
+
+    def action_full_diff(self) -> None:
+        """`d`: chezmoi's own diff in the terminal (spec §6 `d`)."""
+        item = self._current_item()
+        if item is not None and self.can_write("full_diff"):
+            self.cheztui.full_diff(item.target)
 
     # --- `R` (spec §6 Reveal) --------------------------------------------------------
 

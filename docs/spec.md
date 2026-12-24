@@ -192,6 +192,7 @@ empty target list never becomes an unscoped chezmoi call.
 | destroy | `destroy --force <targets…>` |
 | attributes | `chattr -- <modifiers> <targets…>` |
 | interactive edit | `edit --apply <target>` |
+| edit the source only | `edit --apply=false --watch=false <target>` |
 | interactive merge | `merge <targets…>` |
 
 - Apply is non-recursive so ticking a directory cannot apply unticked

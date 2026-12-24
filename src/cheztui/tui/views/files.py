@@ -23,7 +23,18 @@ from cheztui.tui import keys
 from cheztui.tui.keys import Key
 from cheztui.tui.views.base import RowList
 from cheztui.tui.views.drift import DIRECTION_STYLES, direction_words
-from cheztui.tui.views.entry import EntryView
+from cheztui.tui.views.entry import (
+    APPLY,
+    EDIT,
+    FIX,
+    FORGET,
+    FULL_DIFF,
+    MERGE,
+    MERGE_SELECTION,
+    READD,
+    TOGGLE,
+    EntryView,
+)
 
 READING = "reading…"
 
@@ -38,6 +49,13 @@ CONTENTS = Key(
     "View a drifted entry's contents, or its diff again",
     (("v", "toggle_contents"),),
     label="View",
+    palette=True,
+)
+
+EDIT_SOURCE = Key(
+    "o",
+    "Edit the source without applying",
+    (("o", "edit_source"),),
     palette=True,
 )
 
@@ -90,7 +108,20 @@ def tree(entries: Sequence[FileEntry]) -> tuple[Node, ...]:
 class FilesView(EntryView[Node]):
     NAME = "Files"
     EMPTY = "nothing is managed"
-    KEYS = (EXPAND, CONTENTS)
+    KEYS = (
+        FIX,
+        APPLY,
+        READD,
+        MERGE,
+        EDIT,
+        FULL_DIFF,
+        TOGGLE,
+        CONTENTS,
+        EXPAND,
+        MERGE_SELECTION,
+        FORGET,
+        EDIT_SOURCE,
+    )
     BINDINGS = keys.bindings(KEYS)
 
     def __init__(self, *, id: str | None = None) -> None:
@@ -244,10 +275,15 @@ class FilesView(EntryView[Node]):
         if action == "toggle_contents":
             entry = row.entry if row is not None else None
             return entry is not None and entry.row is not None and entry.kind in _HAS_CONTENTS
-        return True
+        if action == "toggle_rendered":  # in sync, the contents are the rendering
+            entry = row.entry if row is not None else None
+            return entry is not None and entry.row is not None and "tmpl" in entry.tags
+        return super().check_action(action, parameters)
 
     def key_label(self, key: Key) -> str:
         row = self.current()
+        if key is TOGGLE:
+            return "Diff" if self.rendered else "Rendered"
         if key is CONTENTS and self.rendered:
             return "Diff"
         if key is EXPAND and row is not None and row.is_dir and self._open(row):
@@ -256,6 +292,13 @@ class FilesView(EntryView[Node]):
 
     def action_toggle_contents(self) -> None:
         if not self.check_action("toggle_contents", ()):
+            return
+        self._drop()
+        self.rendered = not self.rendered
+        self._render_detail()
+
+    def action_toggle_rendered(self) -> None:
+        if not self.check_action("toggle_rendered", ()):
             return
         self._drop()
         self.rendered = not self.rendered
