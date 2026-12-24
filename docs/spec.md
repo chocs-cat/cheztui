@@ -246,15 +246,20 @@ files, so cheztui writes them in the source itself, on the same write path:
 - When chezmoi auto-commits (DEC-23), cheztui commits that one file through
   `chezmoi git`, with the message chezmoi would write
   (`chezmoi generate git-commit-message`), and pushes it when `git.autoPush`
-  is on. Otherwise the change waits in the source tree, and the result says
-  so.
+  is on. Neither the commit nor its message takes in another file, one staged
+  in the meantime included. Otherwise the change waits in the source tree, and
+  the result says so. A failed commit or push says what is committed and what
+  is not.
 - After the write and before the commit, chezmoi must still be able to read
   its source: one bad pattern, or a remove rule that matches a managed entry,
   makes every chezmoi command fail. If it can't, a rule cheztui wrote is taken
   back out, restoring the file's exact bytes; an edit made in the user's
   editor is kept, uncommitted, and the error says why.
+- The check is `chezmoi managed`. Only `chezmoi init` reads the config
+  template, so a broken one isn't found.
 - Editing one is an interactive write (DEC-4), in the editor `chezmoi edit`
-  would open. Adding or removing a rule is previewed as a diff of the file.
+  would open. A symlink isn't edited, since git keeps the link and not what
+  it points at. If the editor fails, nothing is committed. Adding or removing a rule is previewed as a diff of the file.
   Under `-n` cheztui writes and commits nothing.
 - An uncommitted change to a special file doesn't block editing that same file
   when it is the only one in the source tree, so a broken edit can be put
@@ -919,6 +924,8 @@ src/cheztui/
   chezmoi.py      async wrapper around the chezmoi binary (--no-tty,
                   --config/--source, -n); typed parsers for each JSON output
   git.py          source-repo queries (porcelain status, ahead/behind, log, HEAD)
+  special.py      chezmoi's special files: finding them, ignore-rule text,
+                  the editor's argv (pure; ops.py reads, writes and commits)
   edit.py         ops-spec engine + `_editor` entry point (in-place writes)
   secrets.py      masking
   state.py        chezmoi persistent-state reads/resets
@@ -953,6 +960,8 @@ src/cheztui/
 - Interactive writes can take a front-end-supplied runner for terminal I/O;
   `ops.py` still owns the command, pre-flight and result. The TUI supplies
   suspension, not a second write implementation.
+- `chezmoi git` runs git for real even with `--dry-run`, so under `-n` cheztui
+  never calls it.
 - Every chezmoi call is `chezmoi --no-tty`, then `--config`, `--source`,
   `--destination` and `--dry-run` when set, then the command. The version
   check (DEC-21) runs once per run, called by the front end at start.

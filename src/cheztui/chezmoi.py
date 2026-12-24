@@ -103,6 +103,7 @@ class ChezmoiConfig:
     auto_commit: bool  # chezmoi commits writes: git.autocommit or git.autopush (DEC-23)
     auto_push: bool
     edit_command: str = ""
+    edit_args: tuple[str, ...] = ()
 
 
 def parse_status(text: str) -> list[StatusRow]:
@@ -225,13 +226,18 @@ def parse_dump_config(text: str) -> ChezmoiConfig:
     f = _Fields(_json_object(text, command), command, "the output")
     git = f.obj("git")
     auto_push = git.flag("autopush")
+    edit = _Fields(f.data.get("edit", {}), command, "edit")
+    edit_args = edit.data.get("args") or []
+    if not isinstance(edit_args, list):
+        raise ChezmoiUnavailable(f"chezmoi {command}: edit: 'args' isn't a list")
     return ChezmoiConfig(
         source_dir=Path(f.text("sourceDir")),
         working_tree=Path(f.text("workingTree")),
         dest_dir=Path(f.text("destDir")),
         auto_commit=git.flag("autocommit") or auto_push,  # DEC-23
         auto_push=auto_push,
-        edit_command=_Fields(f.data.get("edit", {}), command, "edit").opt_text("command") or "",
+        edit_command=edit.opt_text("command") or "",
+        edit_args=tuple(map(str, edit_args)),
     )
 
 
@@ -364,6 +370,23 @@ class Chezmoi:
 
     async def dump_config(self) -> ChezmoiConfig:
         return parse_dump_config(await self._text("dump-config", "--format=json"))
+
+    async def source_path(self) -> Path:
+        """The source root, `.chezmoiroot` honoured; it works with a broken source."""
+        return Path((await self._text("source-path")).removesuffix("\n"))
+
+    async def git(self, *args: str, env: Mapping[str, str] | None = None) -> Completed:
+        """Run git in the working tree through chezmoi, whatever it exits with.
+
+        Never in a dry run: chezmoi runs the git command all the same.
+        """
+        if self.dry_run:
+            raise ValueError("chezmoi git runs for real in a dry run")
+        return await self.run("git", "--", *args, check=False, env=env)
+
+    async def commit_message(self, *, env: Mapping[str, str] | None = None) -> Completed:
+        """The message chezmoi would commit what is staged with."""
+        return await self.run("generate", "git-commit-message", check=False, env=env)
 
     async def source_text(self, source: Path) -> str:
         """A source file's literal contents, read through chezmoi (spec §5, DEC-13).
