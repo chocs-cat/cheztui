@@ -32,11 +32,15 @@ def test_version(capsys):
 
 @pytest.fixture
 def terminal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[CheztuiApp]:
-    """A terminal, a scratch config dir, and `run` capturing the app instead of running it."""
+    """A terminal, a scratch config dir, and `run_async` capturing the app instead of running it."""
     monkeypatch.setattr(cli, "_on_terminal", lambda: True)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     apps: list[CheztuiApp] = []
-    monkeypatch.setattr(CheztuiApp, "run", lambda self: apps.append(self))
+
+    async def run_async(self: CheztuiApp) -> None:
+        apps.append(self)
+
+    monkeypatch.setattr(CheztuiApp, "run_async", run_async)
     return apps
 
 
