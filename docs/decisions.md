@@ -736,3 +736,18 @@ Raising the floor (DEC-21), allowing it by chezmoi's version, and setting it
 with `chattr` after the add, in a second commit, were the alternatives.
 
 *Where:* `docs/spec.md` §6 (Adopt).
+
+## DEC-53: A remove rule for a directory names the directory alone (2026-12)
+
+Adopt's `X` on a directory writes `dir`, not the `dir/**` an ignore rule uses.
+Both delete the whole directory on apply. But `dir/**` also gives each thing in
+it a drift row of its own, makes `chezmoi status` fail when one is a pipe or a
+socket, and, on a machine where `dir` is a symlink, marks the files behind the
+link for deletion (observed with chezmoi 2.60 and 2.71).
+
+With `dir`, chezmoi still lists what is inside as unmanaged, and adding any of
+it makes every chezmoi command fail with "inconsistent state". So Adopt and
+`cheztui unmanaged` leave it out, and `cheztui add` refuses it. Writing `dir/**`,
+and listing the contents as chezmoi does, were the alternatives.
+
+*Where:* `docs/spec.md` §5 (Rules), §6 (Adopt), §7, §8 (New files).
