@@ -23,7 +23,7 @@ import shlex
 import stat
 import sys
 import tempfile
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -620,7 +620,9 @@ async def drift_body(
 
 # --- The write path (spec §5 Write flow; DEC-8, DEC-27 to DEC-30) ------------
 
-Action = Literal["apply", "re-add", "forget", "chattr", "edit", "edit-source", "merge", "add"]
+Action = Literal[
+    "apply", "re-add", "forget", "destroy", "chattr", "edit", "edit-source", "merge", "add"
+]
 
 # The arguments after the global flags and before the targets (spec §5 Drift
 # command plans, DEC-16, DEC-28).
@@ -628,6 +630,7 @@ ACTION_ARGS: dict[Action, tuple[str, ...]] = {
     "apply": ("apply", "--force", "--recursive=false"),
     "re-add": ("re-add", "--recursive=false"),
     "forget": ("forget", "--force"),
+    "destroy": ("destroy", "--force"),
     "chattr": ("chattr",),  # then `--` and the plan's modifiers
     "edit": ("edit", "--apply"),
     # The flags hold against `edit.apply` and `edit.watch` in chezmoi's config.
@@ -731,6 +734,8 @@ class WriteEntry:
 
 
 _NOTES: dict[Action, str] = {
+    "destroy": "Deletes it from this machine, the source and chezmoi's state."
+    " Other machines keep their copy.",
     "chattr": "Only the source changes; the target follows on the next apply.",
 }
 
@@ -858,6 +863,7 @@ VERBS: dict[Action, str] = {
     "apply": "applied",
     "re-add": "re-added",
     "forget": "forgot",
+    "destroy": "destroyed",
     "chattr": "changed attributes of",
     "edit": "edited",
     "edit-source": "edited",
@@ -1392,7 +1398,9 @@ class WriteOps:
             entries: list[WriteEntry] = []
             for action, rows in groups:
                 group = [_entry(action, row, ticked) for row in rows]
-                if action == "forget":
+                if action == "destroy" and not pf.blocked:
+                    group = await self._checked(group, pf)
+                if action in ("forget", "destroy"):
                     group = await self._with_descendants(group, tags)
                 entries += group
             prefix = tuple(self.chezmoi.argv())
@@ -1408,6 +1416,86 @@ class WriteOps:
             masker = self.masker(pf)
             masked = [await self._masking(e, tags.get(e.target, ()), masker) for e in entries]
             return await self._previews(replace(plan, entries=tuple(masked)), masker)
+
+    # --- Destroy (spec §5 Destroy; DEC-44) ---------------------------------------
+
+    async def _checked(self, entries: list[WriteEntry], pf: Preflight) -> list[WriteEntry]:
+        """Leave out each entry destroying would take something unmanaged with, and
+        warn of what goes with a directory's source that nothing else shows."""
+        chosen = [e.target for e in entries if e.excluded is None]
+        if not chosen:
+            return entries
+        reasons = await self._in_the_way(chosen, pf)
+        sources = {
+            m.source_absolute
+            for m in (await sanitized(self.chezmoi.managed(), None, whole=True)).values()
+            if m.source_relative
+        }
+        checked = []
+        for e in entries:
+            if e.target in reasons:
+                e = replace(e, selected=False, excluded=reasons[e.target])
+            elif e.excluded is None and e.source is not None:
+                extra = [str(p.relative_to(e.source)) for p in _not_in(e.source, sources)]
+                if extra:
+                    # Ignored on this machine, or a special file: chezmoi's dry
+                    # run shows neither.
+                    e = replace(e, warnings=(f"also deletes from the source: {some(extra)}",))
+            checked.append(e)
+        return checked
+
+    async def _in_the_way(self, targets: Sequence[Path], pf: Preflight) -> dict[Path, str]:
+        """Why each target can't be destroyed: what is on disk now that chezmoi
+        has no source for (spec §5 Destroy, DEC-44).
+
+        `chezmoi destroy` deletes a target with everything in it, and its dry
+        run says nothing of what it doesn't manage. An ignored file isn't in
+        `managed`; a remove rule's target and an exact directory's extras are,
+        as `remove`, so those are left out of what counts. So is a script: it
+        has no file of its own, and destroying it deletes whatever is at its path.
+        """
+        managed, externals = await asyncio.gather(
+            sanitized(
+                self.chezmoi.managed(exclude=["externals", "scripts", "remove"]), None, whole=True
+            ),
+            sanitized(self.chezmoi.managed(["externals"]), None, whole=True),
+        )
+        own = {m.absolute for m in managed.values() if m.source_relative}
+        external = {m.absolute for m in externals.values()}
+        roots = {t for t in external if not any(p in external for p in t.parents)}
+        reasons = {}
+        for target in targets:
+            link = next(
+                (
+                    p
+                    for p in reversed(target.parents)
+                    if p != pf.dest_dir and p.is_relative_to(pf.dest_dir) and p.is_symlink()
+                ),
+                None,
+            )
+            if link is not None:
+                reasons[target] = f"reached through a symlink: {display_target(link)}"
+                continue
+            if target not in own and os.path.lexists(target):
+                reasons[target] = "chezmoi doesn't manage what is at its path"
+                continue
+            inside = sorted(r for r in roots if r.is_relative_to(target))
+            around = {*inside, *(p for r in inside for p in r.parents)}
+            try:
+                extra = [p for p in _not_in(target, own) if p not in around]
+            except OSError as e:
+                reasons[target] = f"can't check what is in it: {e.strerror}"
+                continue
+            found = []
+            if extra:
+                names = some([str(p.relative_to(target)) for p in extra])
+                found.append(f"holds what chezmoi doesn't manage: {names}")
+            if inside:
+                names = some([str(p.relative_to(target)) for p in inside])
+                found.append(f"holds an external: {names}")
+            if found:
+                reasons[target] = "; ".join(found)
+        return reasons
 
     # --- Attributes (spec §6 Files *Attributes*; DEC-15, DEC-49, DEC-50) ----
 
@@ -1593,7 +1681,7 @@ class WriteOps:
     async def _with_descendants(
         self, entries: list[WriteEntry], tags: dict[Path, tuple[str, ...]]
     ) -> list[WriteEntry]:
-        """Add every managed descendant of a forgotten directory (spec §5, DEC-28).
+        """Add every managed descendant of a forgotten or destroyed directory (spec §5, DEC-28).
 
         They are previewed but not named in the command; a selected row
         under a forgotten directory becomes one of them. An external stays
@@ -1635,6 +1723,7 @@ class WriteOps:
         dirs = sorted((e.target for e in entries if is_dir(e)), key=lambda t: len(t.parts))
         if not dirs:
             return entries
+        action = entries[0].action
 
         def parent(target: Path) -> Path | None:
             return next((d for d in dirs if target != d and target.is_relative_to(d)), None)
@@ -1663,7 +1752,7 @@ class WriteOps:
                 WriteEntry(
                     target=m.absolute,
                     source=m.source_absolute if m.source_relative and not left_out else None,
-                    action="forget",
+                    action=action,
                     selected=left_out is None,
                     excluded=left_out,
                     implied_by=under,
@@ -1815,7 +1904,13 @@ class WriteOps:
 
         try:
             before = await git.head()
-        except GitError as e:
+            if command.action == "destroy":
+                # Again, on what is there now: a preview can stay open (DEC-44).
+                reasons = await self._in_the_way(command.targets, pf)
+                if reasons:
+                    text = "; ".join(f"{display_target(t)} {why}" for t, why in reasons.items())
+                    return _refused(command, text)
+        except (ChezmoiError, GitError) as e:
             return _refused(command, f"pre-flight failed: {mask(str(e))}")
         args = command.argv[len(plan.prefix) :]
         try:
@@ -1916,7 +2011,7 @@ def eligibility(action: Action, row: ActionRow) -> str | None:
         return "an external"
     if row.source is None:
         return "no source"
-    if action == "forget":
+    if action in ("forget", "destroy"):
         return None
     if row.kind is None:
         return "no target-state entry"
@@ -1982,6 +2077,25 @@ def _modifiers(changes: Mapping[Attribute, bool]) -> str:
         [f"-{a}" for a, on in changes.items() if not on]
         + [f"+{a}" for a, on in changes.items() if on]
     )
+
+
+def _not_in(top: Path, kept: Collection[Path | None]) -> list[Path]:
+    """What is under `top` on disk but not in `kept`, a directory as one entry.
+
+    Nothing when `top` isn't a directory; symlinks aren't followed. A
+    directory that can't be read raises.
+    """
+    try:
+        if not stat.S_ISDIR(os.lstat(top).st_mode):
+            return []
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    found: list[Path] = []
+    with os.scandir(top) as children:
+        paths = sorted(Path(child.path) for child in children)
+    for path in paths:
+        found += _not_in(path, kept) if path in kept else [path]
+    return found
 
 
 def _is_real_dir(path: Path) -> bool:

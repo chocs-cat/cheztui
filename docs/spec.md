@@ -228,7 +228,12 @@ is confirmed by typing, not by `enter` alone.
   again just before the command.
 - What counts is what is on disk now, whatever the entry's type: a file or
   symlink entry whose target has become a directory is checked the same way.
-  Symlinks aren't followed.
+  So is a script, which has no target: destroying it deletes whatever file is
+  at its path, so one that is there refuses it.
+- Symlinks aren't followed: destroying a symlink leaves what it points at, and
+  an entry reached through a symlink below the destination is refused.
+- The preview also names what goes with a directory's source and isn't an entry
+  on this machine: ignored files and special files.
 - An external, or an entry with no source, can't be destroyed.
 
 **Special files** (DEC-43). chezmoi has no command that edits
