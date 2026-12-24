@@ -21,7 +21,7 @@ from textual.content import Content
 
 from cheztui import ops
 from cheztui.chezmoi import ChezmoiConfig, ChezmoiError, ChezmoiFailed
-from cheztui.ops import DriftBody, DriftRow, FileEntry
+from cheztui.ops import DriftBody, DriftRow, FileEntry, UnmanagedEntry
 from cheztui.secrets import Masker
 from cheztui.special import SpecialFile
 from cheztui.tui.keys import Key
@@ -87,6 +87,9 @@ TARGETS: dict[str, ops.Action] = {
 CURRENT: dict[str, ops.Action] = {"edit": "edit", "merge": "merge", "edit_source": "edit-source"}
 WRITES = frozenset({*TARGETS, *CURRENT, "fix"})
 
+# What a row's body is read for.
+Item = DriftRow | FileEntry | SpecialFile | UnmanagedEntry
+
 # The pane's body: a target, its contents (not the diff), revealed.
 BodyKey = tuple[Path, bool, bool]
 
@@ -111,7 +114,7 @@ class EntryView(ListDetail[Row], Generic[Row]):
 
     # --- What a view says about a row's body ---------------------------------------
 
-    def item(self, row: Row) -> DriftRow | FileEntry | SpecialFile | None:
+    def item(self, row: Row) -> Item | None:
         """What the row's body is read for, or None when there is nothing to read."""
         raise NotImplementedError
 
@@ -125,7 +128,7 @@ class EntryView(ListDetail[Row], Generic[Row]):
 
     async def read_body(
         self,
-        item: DriftRow | FileEntry | SpecialFile,
+        item: Item,
         dest_dir: Path,
         *,
         contents: bool,
@@ -135,6 +138,8 @@ class EntryView(ListDetail[Row], Generic[Row]):
         settings = self.cheztui.settings
         if isinstance(item, SpecialFile):
             return ops.special_body(settings.secrets, item, dest_dir, reveal=reveal)
+        if isinstance(item, UnmanagedEntry):
+            return await ops.unmanaged_body(settings.secrets, item, dest_dir, reveal=reveal)
         return await ops.drift_body(
             self.cheztui.chezmoi,
             settings.secrets,

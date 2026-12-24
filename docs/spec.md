@@ -579,7 +579,8 @@ unmanaged entries, and the ignore rules in effect.
   source, as rendered on this machine, with the file it comes from. cheztui
   doesn't match patterns itself, so it doesn't list what each rule hides.
 - **Detail:** size, mode and a file's contents, read from disk and masked by
-  the line-level rules and `always_mask`.
+  the line-level rules and `always_mask`. Only a regular file is read, and one
+  past 256 KiB isn't shown.
 - **Keys**, which act on the selection as Files' do (DEC-48): `a` add (flag
   picker: template, encrypt, exact, follow, create) ·
   `i` ignore (adds a rule to `.chezmoiignore`) · `X` delete on every machine
@@ -608,8 +609,10 @@ unmanaged entries, and the ignore rules in effect.
   the repo holds none. Here the target becomes a drift row, deleted when it is
   applied.
 - **Reads** run when the view is first shown, and with each refresh while it
-  is showing, so a slow scan never delays the other views. The roots are not
-  watched.
+  is showing, so a slow scan never delays the other views. After a refresh it
+  missed, or a cancelled read, showing the view reads again. A failed read
+  shows only here, and a directory that can't be listed only on its own line.
+  The roots are not watched.
 
 ### 7 · Secrets & Encryption
 
@@ -977,10 +980,11 @@ src/cheztui/
     settings.py   the settings screen
     views/        base.py (the list and detail panes, filter, selection)
                   entry.py (Drift's actions and the masked body, shared)
+                  tree.py (what the tree views share)
                   drift.py files.py scripts.py data.py externals.py
                   adopt.py secrets.py health.py repo.py preview.py
     widgets/      diff.py (highlighted unified diff), confirm.py (preview
-                  modal), picker.py (flags/attributes), tree.py
+                  modal), picker.py (flags/attributes)
 ```
 
 - One chezmoi call per data source per refresh; results cached and shared

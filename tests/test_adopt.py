@@ -96,7 +96,7 @@ def home(tmp_path: Path) -> Path:
         (["link"], [], (*FILE, "follow")),
         (["dirlink"], [], ()),
         (["broken"], [], ()),
-        (["file", "link"], [], FILE),
+        (["file", "link"], [], ()),  # the file can't take `follow`, the link needs it
         (["file", "pipe"], [], FILE),  # the pipe is left out
         (["pipe"], [], ()),
     ],

@@ -47,14 +47,16 @@ from cheztui.secrets import Masker
 from cheztui.tui import keys
 from cheztui.tui.screens import HelpScreen, Palette, SessionLogScreen, help_text
 from cheztui.tui.settings import SettingsScreen, launch_editor
+from cheztui.tui.views.adopt import AdoptView
 from cheztui.tui.views.base import Detail, ListDetail, RowList
 from cheztui.tui.views.drift import DriftView
 from cheztui.tui.views.files import FilesView, Node, group
 from cheztui.tui.widgets.confirm import PreviewModal
-from cheztui.tui.widgets.picker import AttributePicker
+from cheztui.tui.widgets.picker import AttributePicker, FlagPicker
 
 THEMES = frozenset(BUILTIN_THEMES)  # the themes `ui.theme` may name (spec §9)
 READING = "reading chezmoi…"
+LOOKING = "looking for what isn't managed…"  # Adopt's own read
 BLOCKED = "the source tree has uncommitted changes"
 
 
@@ -105,7 +107,7 @@ class CheztuiApp(App[None]):
     #header-left { width: 1fr; }
     #header-right { width: auto; }
     #tabs { height: 1; padding: 0 1; }
-    DriftView, FilesView { height: 1fr; }
+    DriftView, FilesView, AdoptView { height: 1fr; }
     #panes {
         layout: horizontal;
         height: 1fr;
@@ -159,6 +161,10 @@ class CheztuiApp(App[None]):
         self.repo: ops.RepoState | None = None
         self.reading = False
         self.writing: str | None = None  # PREPARING or RUNNING while a write is under way
+        self.looking = False  # Adopt's read is under way
+        self._look_id = 0
+        self._adopt = config.adopt  # the roots in effect
+        self._line = ""  # the log line's text
         self._view = "drift"  # the view on screen; the app opens on Drift (DEC-1)
         self._version_ok = False
         self._read_id = 0
@@ -173,9 +179,9 @@ class CheztuiApp(App[None]):
             yield Static(id="header-right")
         yield Static(id="tabs")
         yield DriftView(id="drift")
-        files = FilesView(id="files")
-        files.display = False
-        yield files
+        for view in (FilesView(id="files"), AdoptView(id="adopt")):
+            view.display = False
+            yield view
         yield Static(id="log-line")
         yield Static(id="key-bar")
 
@@ -186,7 +192,11 @@ class CheztuiApp(App[None]):
     @property
     def views(self) -> tuple[ListDetail, ...]:
         """Every view, in tab order (spec §4)."""
-        return (self.query_one(DriftView), self.query_one(FilesView))
+        return (
+            self.query_one(DriftView),
+            self.query_one(FilesView),
+            self.query_one(AdoptView),
+        )
 
     def on_mount(self) -> None:
         self.update_layout()
@@ -218,7 +228,7 @@ class CheztuiApp(App[None]):
         """Quitting: a read can end after the views' widgets are gone, while
         `is_running` is still true."""
         main = self.screen_stack[0] if self.is_running and self.screen_stack else None
-        return main is None or len(main.query(RowList)) < 2  # each view's list
+        return main is None or len(main.query(RowList)) < 3  # each view's list
 
     def _render_frame(self) -> None:
         if self.closing:
@@ -258,8 +268,8 @@ class CheztuiApp(App[None]):
     def _render_tabs(self) -> None:
         """Only views that exist get a tab (DEC-20); the count is the view's rows (spec §4)."""
         tabs = []
-        for number, view in enumerate(self.views, 1):
-            label = f" {number} {view.NAME}" + (f" {view.count}" if view.count else "") + " "
+        for view in self.views:
+            label = f" {view.NUMBER} {view.NAME}" + (f" {view.count}" if view.count else "") + " "
             tabs.append(Content.styled(label, "reverse") if view is self.view else Content(label))
         self.query_one("#tabs", Static).update(_joined(tabs, " "))
 
@@ -293,6 +303,7 @@ class CheztuiApp(App[None]):
         """Show `text`; an error is `✗ <text>` in the error colour, or without the
         `✗` (`mark=False`) for a line whose parts carry their own (spec §6 *Result*)."""
         shown = f"✗ {text}" if error and mark else text
+        self._line = shown
         line = Content.styled(shown, "$error") if error else Content(shown)
         self.query_one("#log-line", Static).update(line)
 
@@ -316,6 +327,8 @@ class CheztuiApp(App[None]):
         self.update_layout()
         self.view.query_one(RowList).focus()
         self.view.entered()
+        if name == "adopt" and self.query_one(AdoptView).stale:
+            self._look()
         self._render_frame()
 
     def start_read(self, *, quiet: bool = False) -> None:
@@ -336,6 +349,7 @@ class CheztuiApp(App[None]):
         for view in self.views:
             view.reset_detail()
         self.run_worker(self._read(self._read_id), group="read", exclusive=True)
+        self._look_again()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         # The frame's keys work on the main screen only; help, the palette, the
@@ -354,7 +368,7 @@ class CheztuiApp(App[None]):
     def available(self, action: str) -> bool:
         """Whether a frame action works now, whatever screen is on top."""
         if action == "cancel_read":
-            return self.reading or self.writing == PREPARING
+            return self.reading or self.looking or self.writing == PREPARING
         if action == "refresh":
             return self.writing is None  # the write's own refresh follows (DEC-35)
         if action in ("filter", "select"):
@@ -398,6 +412,9 @@ class CheztuiApp(App[None]):
         self.writes.config = self.settings  # the write path's masking reads it
         self.update_layout()
         self._apply_refresh(self.settings.refresh)
+        if self.settings.adopt != self._adopt:
+            self._adopt = self.settings.adopt
+            self._look_again()
 
     def edit_config(self) -> str | None:
         """Edit the config file suspended, then reload it; a config error keeps the old one.
@@ -462,7 +479,13 @@ class CheztuiApp(App[None]):
         if self.writing == PREPARING:
             self._cancel_write()
             return
+        if not self.reading and not self.looking:
+            return
+        self._stop_looking()
         if not self.reading:
+            self.set_log_line(CANCELLED)
+            self.record(CANCELLED)
+            self._render_key_bar()
             return
         self.workers.cancel_group(self, "read")
         self._read_id += 1  # whatever the cancelled read was doing, it no longer reports
@@ -595,16 +618,70 @@ class CheztuiApp(App[None]):
         if failures:
             self.set_log_line(failures[0][0], error=True)
         elif not self._keep_line:
-            self.set_log_line("")
+            self.set_log_line(LOOKING if self.looking else "")
         self._keep_line = False
         self._render_key_bar()
         self._read_ended()
 
+    # --- Adopt's own read (spec §6 Adopt *Reads*) ---------------------------------
+
+    def _look_again(self) -> None:
+        """What Adopt lists is out of date: read it now if it is showing, else when it is."""
+        self._stop_looking()
+        if self._view == "adopt":
+            self._look()
+
+    def _stop_looking(self) -> None:
+        self.workers.cancel_group(self, "adopt")
+        self._look_id += 1  # whatever the cancelled read was doing, it no longer reports
+        self.looking = False
+        self.query_one(AdoptView).stale = True
+
+    def _look(self) -> None:
+        """Apart from the other reads, so a slow scan delays none of them."""
+        self._look_id += 1
+        self.looking = True
+        self.query_one(AdoptView).stale = False
+        if not self.reading and self.writing is None:
+            self.set_log_line(LOOKING)
+        self.run_worker(self._read_adopt(self._look_id), group="adopt", exclusive=True)
+
+    async def _read_adopt(self, look_id: int) -> None:
+        view = self.query_one(AdoptView)
+        masker = Masker(self.settings.secrets, Path("/"))
+
+        async def read() -> ops.Unmanaged:
+            if not self._version_ok:
+                await self.chezmoi.check_version()
+            return await ops.read_adopt(self.chezmoi, self._adopt, view.opened_dirs)
+
+        found, error = None, None
+        try:
+            found = await ops.sanitized(read(), masker, whole=False)
+        except ChezmoiError as e:
+            error = e
+        if look_id != self._look_id or self.closing:
+            return
+        self.looking = False
+        if found is not None:
+            view.show_found(found, {d: view.failure(e) for d, e in found.failed.items()})
+        elif error is not None:
+            view.show_message(f"✗ {view.failure(error)}")
+        if self._line == LOOKING:
+            self.set_log_line("")
+        self._render_key_bar()
+
     # --- Writes (spec §6 Drift, *Actions in the TUI*; DEC-35) ---------------------
 
-    def start_write(self, prepare: Callable[[], Awaitable[ops.WritePlan | None]]) -> None:
+    def start_write(
+        self,
+        prepare: Callable[[], Awaitable[ops.WritePlan | None]],
+        *,
+        left: str = PICKER_CANCELLED,
+    ) -> None:
         """Prepare a plan (`prepare` holds the rows taken when the key was pressed),
-        preview it, run it, report it. None is a picker the user left."""
+        preview it, run it, report it. None is a picker the user left, which the
+        log line says with `left`."""
         if self.writing is not None:
             return
         self._write_id += 1
@@ -612,7 +689,7 @@ class CheztuiApp(App[None]):
         self.set_log_line(PREPARING)
         self._render_key_bar()
         self.run_worker(
-            self._write(prepare, self.view, self._write_id), group="write", exclusive=True
+            self._write(prepare, self.view, self._write_id, left), group="write", exclusive=True
         )
 
     async def pick_attributes(self, rows: Sequence[ops.FileEntry]) -> ops.WritePlan | None:
@@ -630,6 +707,23 @@ class CheztuiApp(App[None]):
             return None
         self.set_log_line(PREPARING)
         return await self.writes.prepare_attributes(rows, changes)
+
+    async def pick_add(self, rows: Sequence[ops.UnmanagedEntry]) -> ops.WritePlan | None:
+        """The flag picker, then the plan for adding the rows (spec §6 *Add's flags*).
+
+        With no flag to offer there is nothing to pick, and the preview says
+        why when it is because of a blocked tree or left-out rows.
+        """
+        found = await self.writes.read_add(rows)
+        flags: frozenset[ops.AddFlag] = frozenset()
+        if found.offered:
+            self.set_log_line("")
+            picked = await self.push_screen_wait(FlagPicker(found))
+            if picked is None:
+                return None
+            flags = picked
+            self.set_log_line(PREPARING)
+        return await self.writes.prepare_add(rows, flags)
 
     def _cancel_write(self) -> None:
         """`esc` while preparing: nothing has written yet (spec §5)."""
@@ -650,6 +744,7 @@ class CheztuiApp(App[None]):
         prepare: Callable[[], Awaitable[ops.WritePlan | None]],
         view: ListDetail,
         write_id: int,
+        left: str,
     ) -> None:
         # Diagnostics that can't be assigned to a target: line level, no never_mask (DEC-30).
         masker = Masker(self.settings.secrets, Path("/"))
@@ -667,8 +762,8 @@ class CheztuiApp(App[None]):
         if write_id != self._write_id:
             return
         if plan is None:
-            self.set_log_line(PICKER_CANCELLED)
-            self.record(PICKER_CANCELLED)
+            self.set_log_line(left)
+            self.record(left)
             self._end_write()
             return
         context = self.settings.ui.diff_context

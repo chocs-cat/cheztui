@@ -136,6 +136,15 @@ chezmoi can still read its source, then commits that file, and pushes it, if
 chezmoi is set to. An edit that breaks chezmoi is kept but not committed, and
 the group stays usable so you can put it right.
 
+`6` switches to the Adopt view: what chezmoi doesn't manage yet under
+`adopt.roots`, as a tree. `→` opens a directory, leaving out what chezmoi
+ignores, and the detail shows a file's contents, masked as elsewhere. `a` adds
+the entry, or every selected one, in one commit: a picker offers the flags they
+can all take (template, encrypt, create, exact, follow), and the preview warns
+about a secret chezmoi finds, or a file `secrets.always_mask` covers that would
+go in unencrypted. `i` ignores the entry instead. The view scans only while it
+is showing; `g` scans again.
+
 ### Scripted edits
 
 `edit` takes one managed regular file and a JSON ops spec (a file, or `--ops -`

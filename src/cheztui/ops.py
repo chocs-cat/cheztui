@@ -475,6 +475,43 @@ async def unmanaged(
     return _unmanaged_entries(await chezmoi.unmanaged(*roots))
 
 
+@dataclass(frozen=True)
+class Unmanaged:
+    """What the Adopt view lists: the entries, and what is in the directories opened."""
+
+    dest_dir: Path
+    entries: tuple[UnmanagedEntry, ...]
+    children: Mapping[Path, tuple[UnmanagedEntry, ...]] = field(default_factory=dict)
+    failed: Mapping[Path, ChezmoiError] = field(default_factory=dict)  # by directory
+
+
+async def read_adopt(chezmoi: Chezmoi, adopt: AdoptConfig, opened: Collection[Path]) -> Unmanaged:
+    """What is unmanaged under `adopt.roots`, with the children of each directory
+    in `opened` that is still listed. One that can't be read fails alone."""
+    dest_dir = (await chezmoi.dump_config()).dest_dir
+    try:
+        roots = adopt_roots(adopt, dest_dir)
+    except PathError as e:
+        raise ChezmoiError(str(e)) from e
+    entries = _unmanaged_entries(await chezmoi.unmanaged(*roots))
+    children: dict[Path, tuple[UnmanagedEntry, ...]] = {}
+    failed: dict[Path, ChezmoiError] = {}
+
+    async def look_in(level: Iterable[UnmanagedEntry]) -> None:
+        for entry in level:
+            if entry.kind == "dir" and entry.target in opened:
+                try:
+                    found = await unmanaged_children(chezmoi, entry.target)
+                except ChezmoiError as e:
+                    failed[entry.target] = e
+                else:
+                    children[entry.target] = found
+                    await look_in(found)
+
+    await look_in(entries)
+    return Unmanaged(dest_dir, entries, children, failed)
+
+
 async def unmanaged_children(chezmoi: Chezmoi, directory: Path) -> tuple[UnmanagedEntry, ...]:
     """What is directly in an unmanaged directory, less what chezmoi ignores.
 
@@ -743,6 +780,44 @@ def special_body(
     masker = Masker(secrets, dest_dir)
     done = masker.mask(_decode(data), file.path, whole=masker.masks_whole(file.path))
     return DriftBody(done.text, done.masked)
+
+
+# --- An unmanaged file's contents (spec §6 Adopt *Detail*) ---------------------
+
+BODY_LIMIT = 256 * 1024  # bytes; a home directory holds databases and archives too
+
+
+async def unmanaged_body(
+    secrets: SecretsConfig, entry: UnmanagedEntry, dest_dir: Path, *, reveal: bool = False
+) -> DriftBody:
+    """A file's contents from disk, masked as any other body."""
+    data = await asyncio.to_thread(_read_regular, entry.target)
+    if isinstance(data, int):
+        return DriftBody(f"({data} bytes: too big to show)", False)
+    if b"\0" in data:
+        return DriftBody(f"(binary, {len(data)} bytes)", False)
+    if reveal:
+        return DriftBody(_decode(data), False)
+    done = Masker(secrets, dest_dir).mask(_decode(data), entry.target)
+    return DriftBody(done.text, done.masked)
+
+
+def _read_regular(path: Path) -> bytes | int:
+    """The file's bytes, or its size when it is past `BODY_LIMIT`.
+
+    Whatever is at the path by now: a pipe is opened without waiting for the
+    other end and never read, and a symlink isn't followed.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as file:
+            found = os.fstat(fd)
+            if not stat.S_ISREG(found.st_mode):
+                raise ChezmoiError(f"{display_target(path)} isn't a regular file now")
+            data = file.read(BODY_LIMIT + 1)
+    except OSError as e:
+        raise ChezmoiError(f"can't read {display_target(path)}: {e.strerror}") from e
+    return data if len(data) <= BODY_LIMIT else max(found.st_size, len(data))
 
 
 # --- The write path (spec §5 Write flow; DEC-8, DEC-27 to DEC-30) ------------
@@ -1612,13 +1687,13 @@ class WriteOps:
                 return found
             own = await sanitized(self._with_a_source(), None, whole=True)
             shared = set.intersection(*(_takes(t, own, pf) for t in found.taken))
+            links = any(t.is_symlink() for t in found.taken)
+            if links and "follow" not in shared:
+                shared -= FILE_FLAGS  # a symlink takes them only along with `follow`
             if "encrypt" in shared and not await self.chezmoi.encrypts():
                 shared.discard("encrypt")
-            return replace(
-                found,
-                offered=tuple(flag for flag in ADD_FLAGS if flag in shared),
-                needs_follow=any(t.is_symlink() for t in found.taken),
-            )
+            offered = tuple(flag for flag in ADD_FLAGS if flag in shared)
+            return replace(found, offered=offered, needs_follow=links)
 
     async def prepare_add(
         self, rows: Sequence[UnmanagedEntry], flags: Collection[AddFlag] = ()

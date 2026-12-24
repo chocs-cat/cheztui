@@ -16,6 +16,7 @@ event.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -40,6 +41,8 @@ class FakeChezmoi(FakeWrite):
     status: str = ""
     # By `--include` value; `"-scripts"` answers the watch set's `--exclude=scripts`.
     managed: dict[str | None, str] = field(default_factory=dict)
+    unmanaged: set[Path] = field(default_factory=set)
+    ignored: set[Path] = field(default_factory=set)  # of the unmanaged
     dump: str = "{}"
     state: str = '{"entryState": {}}'
     cat: dict[Path, bytes] = field(default_factory=dict)
@@ -122,6 +125,8 @@ class FakeChezmoi(FakeWrite):
                     out = self.managed.get("-externals") or self._sourced()
                 else:
                     out = self.managed.get(include, "{}")
+            case ("unmanaged", *args):
+                out = "".join(f"{p}\0" for p in self._unmanaged(a for a in args if a[0] == "/"))
             case ("dump", *_):
                 out = self.dump
             case ("state", "dump", *_):
@@ -139,6 +144,15 @@ class FakeChezmoi(FakeWrite):
         if out is None:
             return super().chezmoi_default(call)
         return Completed(call, 0, out.encode() if isinstance(out, str) else out, b"")
+
+    def _unmanaged(self, asked: Iterable[str]) -> set[Path]:
+        """What `unmanaged` lists for each path: the entries under it, or the path
+        itself when it is in one, unless a test ignores it."""
+        found: set[Path] = set()
+        for path in map(Path, asked):
+            inside = any(path.is_relative_to(entry) for entry in self.unmanaged)
+            found |= {path} if inside else {e for e in self.unmanaged if e.is_relative_to(path)}
+        return found - self.ignored
 
     def _sourced(self) -> str:
         """`managed --exclude=externals`, unless a test gave it: all but the externals."""

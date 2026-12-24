@@ -159,7 +159,9 @@ async def test_filter_is_a_live_case_insensitive_substring(tmp_path):
         assert app.query_one(RowList).has_focus
         assert app.query_one(FilterInput).display
         assert len(shown(app)) == 5  # kept
-        assert text(app, "#tabs").strip() == "1 Drift 6   2 Files"  # the tab counts every row
+        assert (
+            text(app, "#tabs").strip() == "1 Drift 6   2 Files   6 Adopt"
+        )  # the tab counts every row
         await pilot.press("slash", "escape")
         assert len(shown(app)) == 6
         assert not app.query_one(FilterInput).display

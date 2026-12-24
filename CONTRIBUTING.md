@@ -40,11 +40,13 @@ its reads and its one write worker, with the terminal runner
 Textual bindings, the key bar, help and the palette are all generated from
 it; `views/base.py` is the list and detail panes with the filter and the
 selection; `views/entry.py` adds what the views of chezmoi's entries share,
-Drift's actions and the detail's masked body and its reads; `drift.py` and
-`files.py` (the tree of everything managed, under a group of chezmoi's own
-special files) fill them; `widgets/diff.py` colours a unified diff by line
+Drift's actions and the detail's masked body and its reads; `views/tree.py`
+is a list that opens and closes as a tree; `drift.py`, `files.py` (the tree of
+everything managed, under a group of chezmoi's own special files) and
+`adopt.py` (the tree of what isn't managed, read apart from the rest) fill
+them; `widgets/diff.py` colours a unified diff by line
 kind, `widgets/confirm.py` is the preview modal over a `WritePlan`, and
-`widgets/picker.py` the attribute picker;
+`widgets/picker.py` the attribute and flag pickers;
 `screens.py` holds help, the palette and the session log, and
 `settings.py` the settings screen.
 
