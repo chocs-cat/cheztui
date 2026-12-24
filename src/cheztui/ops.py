@@ -627,6 +627,9 @@ async def watch_targets(chezmoi: Chezmoi) -> tuple[Path, ...]:
 # --- The Drift detail's reads (spec §6 Rows and detail in the TUI; DEC-34) ---
 
 
+MODIFY_TEMPLATE = "chezmoi:modify-template"
+
+
 async def masking_reasons(
     chezmoi: Chezmoi, masker: Masker, target: Path, source: Path | None, tags: Sequence[str]
 ) -> tuple[str, ...]:
@@ -640,10 +643,14 @@ async def masking_reasons(
         reasons.append("encrypted")
     if masker.masks_whole(target):
         reasons.append("always_mask")
-    if "tmpl" in tags and source is not None:
+    template = "tmpl" in tags
+    # chezmoi lists a `modify_` file with a `chezmoi:modify-template` line as no
+    # template, so any other file's source is read for one (#120), unless the
+    # body is masked whole already. A directory has no source text.
+    if source is not None and (template or (not reasons and source.is_file())):
         # The literal source, transient: rendering can't map a line to a call.
         text = await sanitized(chezmoi.source_text(source), None, whole=True)
-        if calls_secret_function(text):
+        if (template or MODIFY_TEMPLATE in text) and calls_secret_function(text):
             reasons.append("secret_template")
     return tuple(reasons)
 

@@ -482,3 +482,43 @@ async def test_live_every_kind_of_template_is_tagged_and_masked_whole(scratch: S
             assert body.masked is not plain
             shown.append(body.text)
         assert all(("one" in text) is plain and text for text in shown), name
+
+
+@requires_chezmoi
+async def test_live_a_modify_template_directive_is_masked_whole(scratch: Scratch):
+    # #120: chezmoi renders these as templates, but `managed` doesn't list them as such.
+    scratch.config.write_text('[secret]\n    command = "echo"\n')
+    source, home = scratch.source, scratch.home
+    directive = "{{- /* chezmoi:modify-template */ -}}\n"
+    (source / "dot_config").mkdir()
+    (source / "dot_config/modify_app").write_text(directive + '{{ secret "one" }}\n')
+    (source / "modify_dot_plain").write_text(directive + '{{ "one" }}\n')
+    (source / "dot_text").write_text('one, not {{ secret "one" }}\n')
+    scratch.commit_all("initial")
+    scratch.run("apply", "--force")
+    for name in (".config/app", ".plain", ".text"):
+        (home / name).write_text("mine\n")
+
+    chezmoi = scratch.chezmoi()
+    config = Config(scratch.root / "cheztui.toml")
+    rows = {r.target.name: r for r in (await drift(chezmoi)).rows}
+    assert {n: r.tags for n, r in rows.items()} == {"app": (), ".plain": (), ".text": ()}
+    ops = WriteOps(chezmoi, config)
+    plan = await ops.prepare("apply", list(rows.values()))
+    previews = {e.target.name: e.diff or "" for e in plan.entries}
+    for name, r in rows.items():
+        shown = [previews[name]]
+        for rendered in (False, True):
+            body = await drift_body(chezmoi, config.secrets, r, home, context=3, rendered=rendered)
+            assert body.masked is (name == "app")
+            shown.append(body.text)
+        assert all(("one" in text) is (name != "app") and text for text in shown), name
+
+    # A directory's own entry has no source text to read; what is in it is still checked.
+    folder = next(e for e in await files(chezmoi) if e.target == home / ".config")
+    plan = await ops.prepare("forget", [folder])
+    assert plan.error is None
+    assert {e.target.name: e.masking for e in plan.entries} == {
+        ".config": (),
+        "app": ("secret_template",),
+    }
