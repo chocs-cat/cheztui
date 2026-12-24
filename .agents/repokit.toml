@@ -6,7 +6,7 @@ source = "https://github.com/johnfoland/repokit"
 
 # The highest entry in repokit's MIGRATIONS.md this repo has been reviewed
 # against.
-level = 7
+level = 9
 
 # Entries (by number) at or below `level` the owner put off. Later runs offer
 # them again.

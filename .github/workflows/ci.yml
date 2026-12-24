@@ -16,6 +16,7 @@ jobs:
     name: changes
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
@@ -24,19 +25,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-          # Paths nothing in the gate or the build reads, as an extended
-          # regex: a pull request that touches only these skips the checks.
-          # README.md, LICENSE and CHANGELOG.md go into the sdist and
-          # skills/ into test_skill.py, so they run; so does this workflow.
-          SKIP: '^(docs/|AGENTS\.md$|CLAUDE\.md$|CONTRIBUTING\.md$|\.agents/|\.github/dependabot\.yml$|\.github/workflows/(release|formula)\.yml$)'
+          BEFORE: ${{ github.event.before }}
+          # Paths nothing in the gate or the build can fail on, as an extended
+          # regex: a pull request or push that touches only these skips the
+          # checks. README.md stays out (`twine check` renders it) and so does
+          # skills/ (test_skill.py reads it); so does this workflow.
+          SKIP: '^(docs/|(AGENTS|CLAUDE|CONTRIBUTING|CHANGELOG)\.md$|LICENSE$|\.agents/|\.github/dependabot\.yml$|\.github/workflows/(release|formula)\.yml$)'
         run: |
-          if [ -z "$PR" ]; then
-            echo code=true >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           # Both sides of a rename count, so moving code into docs/ still runs.
-          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate \
-            --jq '.[] | .filename, (.previous_filename // empty)')
+          if [ -n "$PR" ]; then
+            files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate \
+              --jq '.[] | .filename, (.previous_filename // empty)')
+          else
+            # An empty list runs `check`: a new branch, a force push, a manual
+            # run, or a push too big to list in full (the API stops at 300).
+            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" \
+              --jq 'select(.status == "ahead" and (.files | length) < 300)
+                | .files[] | .filename, (.previous_filename // empty)') || files=
+          fi
           if grep -qvE "$SKIP" <<<"$files"; then
             echo code=true >> "$GITHUB_OUTPUT"
           else
