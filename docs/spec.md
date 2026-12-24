@@ -280,12 +280,19 @@ files, so cheztui writes them in the source itself, on the same write path:
   `!` rule wins over it, for one), the rule is taken back out and the error
   says so. So is a remove rule when `chezmoi managed --include=remove` doesn't
   list its target, an ignore rule or a `!` rule winning over it, or lists
-  another path it didn't list before.
+  another path it didn't list before. Those checks see this machine alone. So a
+  file whose last template action trims what follows it (`{{ end -}}`) takes no
+  rule, pointing at editing the file: the rule would be joined to the line
+  before it, perhaps only on a machine where another branch renders, changing
+  both.
 - **Removing a rule.** A rule is removed only when it is in effect once and
   exactly one line of its file is that rule as rendered; one a template
-  computes, or that is there twice, is refused, pointing at editing the file. The file must then render to the same rules less that one,
-  and chezmoi must still read its source; otherwise the file's exact bytes are
-  put back. Rules removed together from one file are one write and one commit;
+  computes, or that is there twice, is refused, pointing at editing the file. So
+  is one next to an action that trims the line break on its side (`-}}` before
+  it, `{{-` after it) when, without it, two other rules could be joined on some
+  machine. The file must then render to the same rules less that one, and
+  chezmoi must still read its source; otherwise the file's exact bytes are put
+  back. Rules removed together from one file are one write and one commit;
   each file has its own.
 
 **Interactive dry runs** (DEC-29). `-n` never launches an editor or merge
@@ -636,9 +643,11 @@ unmanaged entries, and the ignore rules in effect.
   Here the target becomes a drift row, deleted when it is applied. A pipe, a
   socket or a device is left out, since `chezmoi status` would fail on it, and
   so is an entry reached through a symlink below the destination. So are the
-  destination itself, and a directory that holds chezmoi's source, or is in it
-  (DEC-54). As for add, what is chosen is checked again just before the write,
-  and an entry that is no longer the kind of thing previewed is refused.
+  destination itself, and an entry that is chezmoi's source, holds it or is in
+  it, by the path chezmoi is given as much as by the real one: a symlink on the
+  way to the source here may be the source itself on another machine (DEC-54).
+  As for add, what is chosen is checked again just before the write, and an
+  entry that is no longer the kind of thing previewed is refused.
 - **Un-ignore** follows §5 *Removing a rule*. No target changes. The preview
   says that what the rule hid is managed or listed as unmanaged again, so the
   next apply may write it, and, for a `!` rule, that chezmoi may ignore more.
