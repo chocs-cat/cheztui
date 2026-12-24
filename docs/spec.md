@@ -49,7 +49,7 @@ Same shape as corral and tack.
 | Config | TOML via tomlkit, `~/.config/cheztui/config.toml` |
 | Watching | watchfiles |
 | Build | hatchling, uv, `uv.lock` |
-| Checks | pytest + pytest-asyncio + pytest-textual-snapshot, ruff (corral's rule set), ty |
+| Checks | pytest + pytest-asyncio + pytest-textual-snapshot + pytest-xdist, ruff (corral's rule set), ty |
 | Repo | `chocs-cat/cheztui`, default branch `master`, MIT |
 | Releases | release-please, Conventional Commits, CI-gated `master` |
 | Distribution | PyPI, Homebrew `chocs-cat/tap/cheztui` (`depends_on "chezmoi"`, and `"rust" => :build` for watchfiles, DEC-12), Claude plugin manifest (`.claude-plugin/`) |
@@ -1032,6 +1032,9 @@ src/cheztui/
 - **Skill:** `tests/test_skill.py` parses every `cheztui` line in the skill's
   `sh` blocks with the CLI's parser, and runs the skill's flow in the scratch
   setup, checking §7's and §8's shapes and exit codes.
+- **In parallel:** `make check` and CI split the suite across processes
+  (pytest-xdist), one per core and five at most. `pytest` on its own runs one
+  process.
 - **CI:** Linux; macOS is checked by local runs before each push (DEC-24).
   The test job installs chezmoi at the floor version
   (DEC-21), so integration tests run in CI against the oldest chezmoi cheztui

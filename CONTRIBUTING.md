@@ -8,7 +8,7 @@ and bug reports are welcome.
 ```sh
 uv sync
 make check                    # everything below, as CI runs it
-uv run pytest
+uv run pytest                 # add -n 5 for five processes, as make check does
 uv run ruff check . && uv run ruff format --check .
 uv run ty check               # types (ty is pinned: it's pre-1.0)
 uv run cheztui --help         # the dev install

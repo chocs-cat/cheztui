@@ -28,7 +28,9 @@ at a time.
 
 - `uv sync`: set up a fresh checkout.
 - `make check`: ruff check, ruff format check, ty, pytest. Run it before every
-  push. CI runs the same, plus a packaging check.
+  push. CI runs the same, plus a packaging check. Both run pytest in parallel,
+  one process per core and five at most, so a test shares nothing with another:
+  no fixed port, path or order.
 - `uv run pytest tests/test_cli.py -q`: one file, for the loop while working.
 
 ## Roadmap: GitHub Issues
