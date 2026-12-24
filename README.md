@@ -49,6 +49,8 @@ works the same way.
 cheztui                   # the TUI, on the Drift view (? for its keys)
 cheztui status            # what drifted, which side changed, and the fix
 cheztui status --json     # the same rows as JSON, for scripts and agents
+cheztui files             # everything chezmoi manages, with kind, tags and drift
+cheztui files --json
 cheztui verify            # ✓ verify, or ✗ verify and the failing targets (exit 1)
 cheztui verify --json
 cheztui edit ~/.zshrc --ops ops.json --dry-run  # preview source-text changes

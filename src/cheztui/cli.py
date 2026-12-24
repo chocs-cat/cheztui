@@ -2,6 +2,7 @@
 
     cheztui                     the TUI (on a terminal), else help
     cheztui status [--json]     drift rows with direction and default fix
+    cheztui files [--json]      every managed entry
     cheztui verify [--json]     pass/fail and the failing targets
     cheztui edit TARGET --ops FILE|- [--dry-run] [--allow-drift] [--reveal] [--json]
     cheztui add PATH [--template] [--encrypt] [--dry-run] [--reveal] [--json]
@@ -46,6 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = p.add_subparsers(dest="command", metavar="COMMAND")
     for name, help_text in (
         ("status", "drift rows with direction and default fix"),
+        ("files", "every managed entry with its kind, tags and drift"),
         ("verify", "whether every target matches its target state"),
     ):
         sub = commands.add_parser(name, help=help_text, description=help_text.capitalize() + ".")
@@ -138,6 +140,34 @@ def _status(drift: ops.Drift, as_json: bool) -> int:
     return EXIT_OK
 
 
+def _files(entries: Sequence[ops.FileEntry], as_json: bool) -> int:
+    if as_json:
+        listed = [
+            {
+                "target": str(e.target),
+                "source": str(e.source) if e.source is not None else None,
+                "kind": e.kind,
+                "tags": list(e.tags),
+                "drift": e.drift,
+            }
+            for e in entries
+        ]
+        print(json.dumps({"files": listed}, indent=2))
+    elif entries:
+        home = Path.home()
+        lines = [
+            (
+                ops.DIRECTION_LABELS[e.drift] if e.drift is not None else "",
+                e.kind,
+                _display(e.target, home),
+                " ".join(e.tags),
+            )
+            for e in entries
+        ]
+        print("\n".join(_table(lines)))
+    return EXIT_OK
+
+
 def _verify(drift: ops.Drift, as_json: bool) -> int:
     if as_json:
         print(
@@ -158,7 +188,7 @@ _COMMANDS: dict[str, Callable[[ops.Drift, bool], int]] = {"status": _status, "ve
 
 
 async def _read(args: argparse.Namespace) -> int:
-    """Load the config, check chezmoi, read the Drift model, print it (spec §7)."""
+    """Load the config, check chezmoi, read what the command lists, print it (spec §7)."""
     try:
         config.load()
     except config.ConfigError as e:
@@ -172,11 +202,16 @@ async def _read(args: argparse.Namespace) -> int:
     )
     try:
         await chezmoi.check_version()
-        drift = await ops.drift(chezmoi)
+        if args.command == "files":
+            entries = await ops.files(chezmoi)
+        else:
+            drift = await ops.drift(chezmoi)
     except ChezmoiError as e:
         # The message ends with chezmoi's last error line (spec §7, DEC-25).
         _error(ops.failure_message(e))
         return EXIT_CHEZMOI
+    if args.command == "files":
+        return _files(entries, args.json)
     return _COMMANDS[args.command](drift, args.json)
 
 

@@ -2,8 +2,8 @@
 
 `FakeChezmoi` extends the write path's `FakeWrite`, so one fake answers
 chezmoi and git with one call log. It adds the reads: `--version`, `status`,
-`managed` with and without each `--include` and with the watch set's
-`--exclude=scripts`, `dump`, `state dump`, `cat`,
+`managed` with and without each `--include`, with the watch set's
+`--exclude=scripts` and with `--exclude=externals`, `dump`, `state dump`, `cat`,
 `diff`, the write previews' dry runs and a source's `execute-template` from
 a canned state, and git's branch and ahead/behind. `drifted()` replays the
 recorded fixtures in `tests/fixtures/chezmoi/`, so it can't drift from what
@@ -109,7 +109,10 @@ class FakeChezmoi(FakeWrite):
                 )
                 if "--exclude=scripts" in args:
                     include = "-scripts"
-                out = self.managed.get(include, "{}")
+                if "--exclude=externals" in args:
+                    out = self.managed.get("-externals") or self._sourced()
+                else:
+                    out = self.managed.get(include, "{}")
             case ("dump", *_):
                 out = self.dump
             case ("state", "dump", *_):
@@ -127,6 +130,12 @@ class FakeChezmoi(FakeWrite):
         if out is None:
             return super().chezmoi_default(call)
         return Completed(call, 0, out.encode() if isinstance(out, str) else out, b"")
+
+    def _sourced(self) -> str:
+        """`managed --exclude=externals`, unless a test gave it: all but the externals."""
+        listed = json.loads(self.managed.get(None, "{}"))
+        external = json.loads(self.managed.get("externals", "{}"))
+        return json.dumps({k: v for k, v in listed.items() if k not in external})
 
     def git_default(self, call: tuple[str, ...]) -> Completed:
         match call[3:]:

@@ -2,7 +2,9 @@
 
 The Drift model (spec §6 Drift; DEC-14, DEC-15): `drift()` reads chezmoi
 and `build_drift()` turns the reads into rows. `build_drift` does no I/O,
-so the unit tests and the TUI's fake runner share it.
+so the unit tests and the TUI's fake runner share it. The managed list
+(`files()`, `build_files()`) is the same pair for every entry (spec §6
+Files).
 
 The write path (spec §5 Write flow; DEC-8, DEC-27 to DEC-30): `WriteOps`
 runs the pre-flight, prepares masked plans and executes them, returning
@@ -38,10 +40,11 @@ from cheztui.chezmoi import (
 from cheztui.config import Config, SecretsConfig
 from cheztui.edit import Spec, SpecError, apply_spec, sha256, split_lines, unified_diff
 from cheztui.git import Commit, Git, GitError, GitFailed
-from cheztui.runner import Runner, run_subprocess
+from cheztui.runner import Completed, Runner, run_subprocess
 from cheztui.secrets import Masker, calls_secret_function
 
 Direction = Literal["you", "src", "both", "run"]
+Kind = Literal["file", "dir", "symlink", "script", "remove"]
 Fix = Literal["apply", "re-add", "merge"]
 
 # The Drift view's words for each direction (spec §4, §6).
@@ -175,21 +178,36 @@ def _tags(
     return tuple(tag for tag in _TAG_ORDER if tag in tags)
 
 
+def _source(entry: ManagedEntry | None, sourced: Mapping[str, ManagedEntry]) -> Path | None:
+    """The entry's source path, or None when it has none of its own (spec §7, DEC-47).
+
+    chezmoi gives a path that doesn't exist for an external, what it unpacks
+    and a directory that only holds one, so what has a source comes from
+    `managed --exclude=externals` (`sourced`), never from looking for the
+    file. A `.chezmoiremove` target is listed with no relative source.
+    """
+    if entry is None or not entry.source_relative or entry.relative not in sourced:
+        return None
+    return entry.source_absolute
+
+
 def build_drift(
     status: Sequence[StatusRow],
     managed: Mapping[str, ManagedEntry],
     templates: Mapping[str, ManagedEntry],
     encrypted: Mapping[str, ManagedEntry],
     externals: Mapping[str, ManagedEntry],
+    sourced: Mapping[str, ManagedEntry],
     dump: Mapping[str, DumpEntry],
     entry_state: Mapping[Path, EntryState],
     raw: Mapping[Path, bytes] | None = None,
 ) -> Drift:
     """Turn chezmoi's reads into Drift rows (spec §6 Drift).
 
-    `managed` and the `--include` lists and `dump` are keyed by the relative
-    target, `status` and `entry_state` by the absolute one; `managed` joins
-    them. `raw` holds `chezmoi cat`'s bytes for the rows `needs_cat` names.
+    `managed`, its `--include` lists, `sourced` (`managed --exclude=externals`)
+    and `dump` are keyed by the relative target, `status` and `entry_state` by
+    the absolute one; `managed` joins them. `raw` holds `chezmoi cat`'s bytes
+    for the rows `needs_cat` names.
     """
     raw = raw or {}
     by_absolute = {m.absolute: m for m in managed.values()}
@@ -207,8 +225,7 @@ def build_drift(
         rows.append(
             DriftRow(
                 target=row.target,
-                # A `.chezmoiremove` target is in `managed` with no source path.
-                source=m.source_absolute if m is not None and m.source_relative else None,
+                source=_source(m, sourced),
                 direction=direction,
                 default_fix=fix,
                 columns=row.columns,
@@ -221,19 +238,29 @@ def build_drift(
     return Drift(tuple(rows))
 
 
+_Listed = dict[str, ManagedEntry]
+
+
+async def _managed_lists(chezmoi: Chezmoi) -> tuple[_Listed, _Listed, _Listed, _Listed, _Listed]:
+    """The `managed` lists Drift and Files both read: everything, the templates,
+    the encrypted, the externals, and everything but the externals (DEC-47)."""
+    return await asyncio.gather(
+        chezmoi.managed(),
+        chezmoi.managed(["templates"]),
+        chezmoi.managed(["encrypted"]),
+        chezmoi.managed(["externals"]),
+        chezmoi.managed(exclude=["externals"]),
+    )
+
+
 async def drift(chezmoi: Chezmoi) -> Drift:
     """Read chezmoi and build the Drift model; with no drift, `status` is the only call."""
     status = [row for row in await chezmoi.status() if row.second != " "]
     if not status:
         return Drift()
     targets = [row.target for row in status]
-    managed, templates, encrypted, externals, dump, entry_state = await asyncio.gather(
-        chezmoi.managed(),
-        chezmoi.managed(["templates"]),
-        chezmoi.managed(["encrypted"]),
-        chezmoi.managed(["externals"]),
-        chezmoi.dump(targets),
-        chezmoi.entry_state(),
+    (managed, templates, encrypted, externals, sourced), dump, entry_state = await asyncio.gather(
+        _managed_lists(chezmoi), chezmoi.dump(targets), chezmoi.entry_state()
     )
     by_absolute = {m.absolute: m.relative for m in managed.values()}
     to_cat = [
@@ -242,7 +269,123 @@ async def drift(chezmoi: Chezmoi) -> Drift:
         if row.target in by_absolute and needs_cat(row, dump.get(by_absolute[row.target]))
     ]
     raw = dict(zip(to_cat, await asyncio.gather(*map(chezmoi.cat, to_cat)), strict=True))
-    return build_drift(status, managed, templates, encrypted, externals, dump, entry_state, raw)
+    return build_drift(
+        status, managed, templates, encrypted, externals, sourced, dump, entry_state, raw
+    )
+
+
+# --- The managed list (spec §6 Files, §7 `files`; DEC-15, DEC-47) ------------
+
+
+@dataclass(frozen=True)
+class FileEntry:
+    """One managed entry, as `cheztui files` and the Files view list it."""
+
+    target: Path
+    relative: str  # under the destination, `/`-separated
+    source: Path | None
+    kind: Kind
+    tags: tuple[str, ...]
+    row: DriftRow | None = None  # its Drift row, when it has drifted
+
+    @property
+    def drift(self) -> Direction | None:
+        return self.row.direction if self.row is not None else None
+
+
+def build_files(
+    drift: Drift,
+    managed: Mapping[str, ManagedEntry],
+    templates: Mapping[str, ManagedEntry],
+    encrypted: Mapping[str, ManagedEntry],
+    externals: Mapping[str, ManagedEntry],
+    sourced: Mapping[str, ManagedEntry],
+    kinds: Mapping[Kind, Mapping[str, ManagedEntry]],
+    dump: Mapping[str, DumpEntry],
+) -> tuple[FileEntry, ...]:
+    """Every managed entry, by absolute target in code-point order.
+
+    `kinds` holds the `managed --include` lists for `remove`, `script`, `dir`
+    and `symlink`; anything in none of them is a file. `dump` leaves out what
+    renders to nothing and remove targets, so it only adds tags. A drifted
+    entry takes its Drift row's tags, so the two lists can't disagree.
+    """
+    rows = {row.target: row for row in drift.rows}
+    entries = []
+    for relative, m in managed.items():
+        row = rows.get(m.absolute)
+        kind: Kind = next(
+            (k for k in ("remove", "script", "dir", "symlink") if relative in kinds.get(k, ())),
+            "file",
+        )
+        tags = (
+            row.tags
+            if row is not None
+            else _tags(relative, dump.get(relative), templates, encrypted, externals)
+        )
+        entries.append(
+            FileEntry(m.absolute, relative, _source(m, sourced), kind, tags, row),
+        )
+    entries.sort(key=lambda e: str(e.target))
+    return tuple(entries)
+
+
+async def files(chezmoi: Chezmoi, drifted: Awaitable[Drift] | None = None) -> tuple[FileEntry, ...]:
+    """Read chezmoi and build the managed list.
+
+    `drifted` is a Drift read already under way, so that one refresh reads it
+    once (DEC-6); the `managed` lists it shares are run once too when both
+    were given the same `sharing` wrapper.
+    """
+    chezmoi = sharing(chezmoi)
+    kinds: dict[Kind, str] = {
+        "remove": "remove",
+        "script": "scripts",
+        "dir": "dirs",
+        "symlink": "symlinks",
+    }
+
+    async def found() -> Drift:
+        return await (drifted if drifted is not None else drift(chezmoi))
+
+    async def by_kind() -> dict[Kind, dict[str, ManagedEntry]]:
+        lists = await asyncio.gather(*(chezmoi.managed([i]) for i in kinds.values()))
+        return dict(zip(kinds, lists, strict=True))
+
+    rows, (managed, templates, encrypted, externals, sourced), of_kind, dump = await asyncio.gather(
+        found(),
+        _managed_lists(chezmoi),
+        by_kind(),
+        # Every file's contents, decrypted ones too: only tags are kept.
+        chezmoi.dump(),
+    )
+    return build_files(rows, managed, templates, encrypted, externals, sourced, of_kind, dump)
+
+
+def sharing(chezmoi: Chezmoi) -> Chezmoi:
+    """`chezmoi` running each distinct `managed` call once, for one refresh's reads (DEC-6).
+
+    Only `managed` is kept: the other reads carry file contents.
+    """
+    calls: dict[tuple[str, ...], asyncio.Future[Completed]] = {}
+    runner = chezmoi.runner
+    command = len(chezmoi.argv())
+
+    async def run(
+        argv: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
+    ) -> Completed:
+        if list(argv[command : command + 1]) != ["managed"]:
+            return await runner(argv, cwd=cwd, env=env, stdin=stdin)
+        key = tuple(argv)
+        if key not in calls:
+            calls[key] = asyncio.ensure_future(runner(argv, cwd=cwd, env=env, stdin=stdin))
+        return await calls[key]
+
+    return replace(chezmoi, runner=run)
 
 
 # --- The header's read (spec §4 Frame details, DEC-33) -----------------------
@@ -1469,10 +1612,10 @@ def eligibility(action: Action, row: DriftRow) -> str | None:
     """
     if action == "apply":
         return None
-    if row.source is None:
-        return "no source"
     if "ext" in row.tags:
         return "an external"
+    if row.source is None:
+        return "no source"
     if action == "forget":
         return None
     if row.kind is None:
