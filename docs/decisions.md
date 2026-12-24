@@ -751,3 +751,13 @@ it makes every chezmoi command fail with "inconsistent state". So Adopt and
 and listing the contents as chezmoi does, were the alternatives.
 
 *Where:* `docs/spec.md` §5 (Rules), §6 (Adopt), §7, §8 (New files).
+
+## DEC-54: No remove rule for chezmoi's own source (2026-12)
+
+chezmoi obeys a remove rule that matches its own source directory, a directory
+above it, or the whole destination: the next apply deletes it, on every machine
+(observed with chezmoi 2.60 and 2.71). Adopt's `X` leaves those out. Warning in
+the preview, or leaving it to the user as chezmoi does, were the alternatives;
+nobody presses `X` on `~/.local` to lose the repo that holds their dotfiles.
+
+*Where:* `docs/spec.md` §6 (Adopt).

@@ -279,7 +279,8 @@ files, so cheztui writes them in the source itself, on the same write path:
   together. If chezmoi still manages the path once an ignore rule is in (a
   `!` rule wins over it, for one), the rule is taken back out and the error
   says so. So is a remove rule when `chezmoi managed --include=remove` doesn't
-  list its target: an ignore rule or a `!` rule wins over it.
+  list its target, an ignore rule or a `!` rule winning over it, or lists
+  another path it didn't list before.
 - **Removing a rule.** A rule is removed only when exactly one line of its file
   is that rule as rendered; one a template computes is refused, pointing at
   editing the file. The file must then render to the same rules less that one,
@@ -582,7 +583,9 @@ unmanaged entries, and the ignore rules in effect.
   unmanaged <children…>` leaves them out). A symlink is one entry, never
   expanded. What is inside a directory a remove rule deletes isn't listed,
   though chezmoi lists it: adding it would make every chezmoi command fail
-  (DEC-53).
+  (DEC-53). chezmoi reports an extra in an exact directory the same way, so
+  while the source has a `.chezmoiremove`, what is inside such an extra isn't
+  listed either.
 - **Ignore rules** (DEC-45): each pattern of every `.chezmoiignore` in the
   source, as rendered on this machine, with the file it comes from. cheztui
   doesn't match patterns itself, so it doesn't list what each rule hides.
@@ -629,8 +632,10 @@ unmanaged entries, and the ignore rules in effect.
   with everything in it, ignored files included, and that the repo holds none.
   Here the target becomes a drift row, deleted when it is applied. A pipe, a
   socket or a device is left out, since `chezmoi status` would fail on it, and
-  so is an entry reached through a symlink below the destination. As for add,
-  what is chosen is checked again just before the write.
+  so is an entry reached through a symlink below the destination. So are the
+  destination itself, and a directory that holds chezmoi's source, or is in it
+  (DEC-54). As for add, what is chosen is checked again just before the write,
+  and an entry that is no longer the kind of thing previewed is refused.
 - **Un-ignore** follows §5 *Removing a rule*. No target changes. The preview
   says that what the rule hid is managed or listed as unmanaged again, so the
   next apply may write it, and, for a `!` rule, that chezmoi may ignore more.

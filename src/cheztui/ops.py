@@ -44,7 +44,17 @@ from cheztui.edit import Spec, SpecError, apply_spec, sha256, split_lines, unifi
 from cheztui.git import Commit, Git, GitError, GitFailed
 from cheztui.runner import Completed, Runner, run_subprocess
 from cheztui.secrets import Masker, calls_secret_function
-from cheztui.special import SpecialFile, editor_argv, ignore_file, rule, with_rules
+from cheztui.special import (
+    IGNORE,
+    REMOVE,
+    SpecialFile,
+    editor_argv,
+    has_remove_rules,
+    remove_rule,
+    rule,
+    rules_file,
+    with_rules,
+)
 
 Direction = Literal["you", "src", "both", "run"]
 Kind = Literal["file", "dir", "symlink", "script", "remove"]
@@ -466,13 +476,37 @@ def _unmanaged_entries(listed: Iterable[Path]) -> tuple[UnmanagedEntry, ...]:
     )
 
 
+async def removed_targets(chezmoi: Chezmoi) -> frozenset[Path]:
+    """What chezmoi deletes on the next apply because of a remove rule.
+
+    chezmoi says the same of an extra in an exact directory, and nothing tells
+    the two apart, so with no `.chezmoiremove` in the source there are none.
+    """
+    _, files = await special_files(chezmoi)
+    if not has_remove_rules(files):
+        return frozenset()
+    return frozenset(m.absolute for m in (await chezmoi.managed(["remove"])).values())
+
+
+def _inside(path: Path, dirs: Collection[Path]) -> Path | None:
+    """The one of `dirs` that `path` is in, or None."""
+    return next((p for p in path.parents if p in dirs), None)
+
+
+async def _unmanaged_under(chezmoi: Chezmoi, roots: Sequence[Path]) -> tuple[UnmanagedEntry, ...]:
+    """What is unmanaged under `roots`, less what is in a directory a remove rule
+    deletes, which chezmoi lists all the same (DEC-53)."""
+    listed, removed = await asyncio.gather(chezmoi.unmanaged(*roots), removed_targets(chezmoi))
+    return _unmanaged_entries(p for p in listed if _inside(p, removed) is None)
+
+
 async def unmanaged(
     chezmoi: Chezmoi, adopt: AdoptConfig, paths: Sequence[str | Path] = ()
 ) -> tuple[UnmanagedEntry, ...]:
     """What chezmoi doesn't manage under `paths`, else under `adopt.roots`."""
     dest_dir = (await chezmoi.dump_config()).dest_dir
     roots = _given_roots(paths, dest_dir) if paths else adopt_roots(adopt, dest_dir)
-    return _unmanaged_entries(await chezmoi.unmanaged(*roots))
+    return await _unmanaged_under(chezmoi, roots)
 
 
 @dataclass(frozen=True)
@@ -493,7 +527,7 @@ async def read_adopt(chezmoi: Chezmoi, adopt: AdoptConfig, opened: Collection[Pa
         roots = adopt_roots(adopt, dest_dir)
     except PathError as e:
         raise ChezmoiError(str(e)) from e
-    entries = _unmanaged_entries(await chezmoi.unmanaged(*roots))
+    entries = await _unmanaged_under(chezmoi, roots)
     children: dict[Path, tuple[UnmanagedEntry, ...]] = {}
     failed: dict[Path, ChezmoiError] = {}
 
@@ -835,8 +869,9 @@ Action = Literal[
     "edit-source",
     "merge",
     "add",
-    "edit-special",  # these two aren't one chezmoi command (spec §5 Special files)
+    "edit-special",  # from here on, not one chezmoi command (spec §5 Special files)
     "ignore",
+    "remove",  # a `.chezmoiremove` rule (DEC-46)
 ]
 
 # The arguments after the global flags and before the targets (spec §5 Drift
@@ -936,7 +971,8 @@ class Rules:
     file: Path
     before: str | None  # the previewed file's sha256; None: there was none
     lines: tuple[str, ...]
-    unmanaged: bool = False  # for entries chezmoi doesn't manage to begin with
+    # For entries chezmoi doesn't manage to begin with: what each was at the preview.
+    kinds: tuple[UnmanagedKind, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -985,6 +1021,9 @@ _NOTES: dict[Action, str] = {
     " Other machines keep their copy.",
     "chattr": "Only the source changes; the target follows on the next apply.",
     "ignore": "chezmoi leaves it alone from now on. The target and its source both stay.",
+    "remove": "Every machine deletes its copy on its next apply, a directory with everything"
+    " in it, ignored files included. The repo holds no copy. Here nothing is deleted until"
+    " you apply it, from Drift.",
 }
 _NO_SOURCE_NOTE = "chezmoi leaves it alone from now on. Nothing is deleted."
 
@@ -1147,12 +1186,20 @@ VERBS: dict[Action, str] = {
     "add": "added",
     "edit-special": "edited",
     "ignore": "ignored",
+    "remove": "set to delete",
+}
+
+
+_ACTION_NAMES: dict[Action, str] = {
+    "edit-source": "edit",
+    "edit-special": "edit",
+    "remove": "delete on every machine",
 }
 
 
 def action_name(action: Action) -> str:
     """The action as a message words it."""
-    return "edit" if action in ("edit-source", "edit-special") else action
+    return _ACTION_NAMES.get(action, action)
 
 
 def targets_text(targets: Sequence[Path]) -> str:
@@ -1563,6 +1610,9 @@ class WriteOps:
         async with self._lock:
             # Outside the destination, the add dry run gives the refusal (§8, DEC-32).
             managed = await self._managed_at(target)
+            removed = await sanitized(removed_targets(self.chezmoi), None, whole=True)
+            if target in removed or _inside(target, removed) is not None:
+                return Refusal(_deleted_by_a_rule(target, removed))
             if managed:
                 if any(
                     e.absolute != target and e.absolute.is_relative_to(target)
@@ -1654,7 +1704,7 @@ class WriteOps:
         return ("always_mask",) if found else (), found
 
     async def _cant_adopt(self, command: WriteCommand, pf: Preflight) -> str | None:
-        """Why what the command names can't be added or ignored now, or None.
+        """Why what the command names can't be added, ignored or removed now, or None.
 
         Asked again just before it runs: `chezmoi add` overwrites the source of
         an entry that has become managed, writes half of one reached through a
@@ -1669,7 +1719,20 @@ class WriteOps:
         )
         if now:
             return f"chezmoi manages {some([display_target(t) for t in now])} now"
-        if command.action != "add":
+        if command.action != "ignore":
+            # Adding what is in a removed directory leaves chezmoi stuck (DEC-53).
+            removed = await removed_targets(self.chezmoi)
+            for target in command.targets:
+                if _inside(target, removed) is not None:
+                    return _deleted_by_a_rule(target, removed)
+        kinds = command.rules.kinds if command.rules is not None else ()
+        for target, kind in zip(command.targets, kinds, strict=bool(kinds)):
+            # The rule would delete something else than what was previewed.
+            now_is = unmanaged_kind(target)
+            if command.action == "remove" and now_is != kind:
+                changed = "is gone" if now_is is None else "changed after the preview"
+                return f"{display_target(target)} {changed}"
+        if command.action == "ignore":
             return None
         for target in command.targets:
             through = _through_a_symlink(target, pf.dest_dir)
@@ -1852,22 +1915,27 @@ class WriteOps:
         kinds = {t: unmanaged_kind(t) for t in sorted({r.target for r in rows}, key=str)}
         there = [t for t, kind in kinds.items() if kind is not None]
         managed: set[Path] = set()
+        removed: frozenset[Path] = frozenset()
         listed = set(there)
         if there and not pf.blocked:
             found = await sanitized(self.chezmoi.managed(targets=there), None, whole=True)
             managed = {m.absolute for m in found.values()}
+            removed = await sanitized(removed_targets(self.chezmoi), None, whole=True)
             listed = set(await sanitized(self.chezmoi.unmanaged(*there), None, whole=True))
 
         def reason(target: Path, kind: UnmanagedKind | None) -> str | None:
             if kind is None:
                 return "it is gone"
+            if target in removed or _inside(target, removed) is not None:
+                return "a remove rule deletes it now"
             if target in managed:
                 return "chezmoi manages it now"
             if any(m.is_relative_to(target) for m in managed):
                 return "chezmoi manages something in it now"
-            through = _through_a_symlink(target, pf.dest_dir) if action == "add" else None
+            through = _through_a_symlink(target, pf.dest_dir) if action != "ignore" else None
             return (
                 through
+                or (_holds_the_source(target, pf) if action == "remove" else None)
                 or eligibility(action, UnmanagedEntry(target, kind))
                 or (None if target in listed else "chezmoi ignores it now")
             )
@@ -1893,23 +1961,42 @@ class WriteOps:
 
     async def prepare_ignore_unmanaged(self, rows: Sequence[UnmanagedEntry]) -> WritePlan:
         """Add an ignore rule for each entry, as `prepare_ignore` does (spec §5 *Rules*)."""
+        return await self._prepare_unmanaged_rules("ignore", rows)
+
+    async def prepare_remove(self, rows: Sequence[UnmanagedEntry]) -> WritePlan:
+        """Add a remove rule for each entry: every machine deletes its copy on its
+        next apply (spec §6 *Delete on every machine*; DEC-46, DEC-53)."""
+        return await self._prepare_unmanaged_rules("remove", rows)
+
+    async def _prepare_unmanaged_rules(
+        self, action: Literal["ignore", "remove"], rows: Sequence[UnmanagedEntry]
+    ) -> WritePlan:
         async with self._lock:
             pf = await self.preflight()
-            entries = list(await self._unmanaged_entries("ignore", rows, pf))
+            entries = list(await self._unmanaged_entries(action, rows, pf))
             plan = WritePlan(pf, tuple(entries), prefix=tuple(self.chezmoi.argv()))
             if pf.blocked:
                 return plan
-            lines, chosen = [], []
+            lines, chosen, kinds = [], [], []
             for i, e in enumerate(entries):
                 if e.excluded is not None or e.implied_by is not None:
                     continue
-                is_dir = _is_real_dir(e.target)
+                kind = unmanaged_kind(e.target)
+                if kind is None:
+                    entries[i] = _left_out(e, "it is gone")
+                    continue
+                is_dir = kind == "dir"
                 relative = e.target.relative_to(pf.dest_dir).as_posix()
                 chosen.append(e.target)
-                lines.append(rule(relative, everything_in_it=is_dir))
+                kinds.append(kind)
+                lines.append(
+                    remove_rule(relative)
+                    if action == "remove"
+                    else rule(relative, everything_in_it=is_dir)
+                )
                 if is_dir:
                     entries[i] = replace(e, warnings=(_everything_in(e.target),))
-            return await self._plan_rules(plan, entries, chosen, lines, unmanaged=True)
+            return await self._plan_rules(plan, entries, chosen, lines, action, kinds)
 
     # --- Preparation (spec §5 Drift command plans; DEC-16, DEC-28) ---------
 
@@ -2419,13 +2506,13 @@ class WriteOps:
         entries: Sequence[WriteEntry],
         chosen: Sequence[Path],
         lines: Sequence[str],
-        *,
-        unmanaged: bool = False,
+        action: Literal["ignore", "remove"] = "ignore",
+        kinds: Sequence[UnmanagedKind] = (),
     ) -> WritePlan:
         """The plan writing `lines`, one per `chosen` target, each entry showing the file's diff."""
         pf = plan.preflight
         root = await sanitized(self.chezmoi.source_path(), None, whole=True)
-        file = ignore_file(root)
+        file = rules_file(root, REMOVE if action == "remove" else IGNORE)
         masker = self.masker(pf)
         whole = masker.masks_whole(file)
         if whole:
@@ -2440,18 +2527,19 @@ class WriteOps:
         name = _in_tree(file, pf.working_tree)
         diff = unified_diff(_decode(old or b""), _decode(with_rules(old or b"", lines)), name)
         diff = masker.mask(diff, file, diff=True, whole=whole).text
-        rules = Rules(file, _digest(old), tuple(lines), unmanaged)
+        rules = Rules(file, _digest(old), tuple(lines), tuple(kinds))
         return replace(
             plan,
             entries=tuple(e if e.excluded else replace(e, diff=diff) for e in entries),
-            commands=(WriteCommand("ignore", tuple(chosen), (), False, rules=rules),),
+            commands=(WriteCommand(action, tuple(chosen), (), False, rules=rules),),
         )
 
     async def _add_rules(
         self, command: WriteCommand, rules: Rules, pf: Preflight, mask: Callable[[str], str]
     ) -> CommandResult:
         """Write the rules, check them, then commit. One chezmoi rejects, or that
-        leaves its target managed, or still offered to add, takes them all back out."""
+        leaves its target managed, or still offered to add, takes them all back out.
+        So does a remove rule that deletes anything but its target, or not that."""
         file = rules.file
         failed = CommandResult(command, "failed")
         try:
@@ -2464,9 +2552,16 @@ class WriteOps:
             return CommandResult(command, "dry run")
         new = with_rules(old or b"", rules.lines)
         try:
+            removed = await self._removed() if command.action == "remove" else frozenset()
+        except ChezmoiError as e:
+            return _refused(command, f"pre-flight failed: {mask(str(e))}")
+        try:
             file.write_bytes(new)
-            check = self._still_listed if rules.unmanaged else self._ineffective
-            stopped = await check(command.targets)
+            if command.action == "remove":
+                stopped = await self._not_removed(command.targets, removed)
+            else:
+                check = self._still_listed if rules.kinds else self._ineffective
+                stopped = await check(command.targets)
         except (ChezmoiError, OSError) as e:
             stopped = _Stopped("can't add the rule", str(e), str(e))
         except BaseException:
@@ -2515,6 +2610,34 @@ class WriteOps:
             "",
             "",
         )
+
+    async def _removed(self) -> frozenset[Path]:
+        return frozenset(m.absolute for m in (await self.chezmoi.managed(["remove"])).values())
+
+    async def _not_removed(
+        self, targets: Sequence[Path], before: Collection[Path]
+    ) -> _Stopped | None:
+        """`_ineffective`, for remove rules: chezmoi must now delete each target,
+        and nothing else it didn't already (spec §5 *Rules*)."""
+        try:
+            removed = await self._removed()
+        except ChezmoiFailed as e:
+            why = _first_error(e.stderr) or str(e)
+            return _Stopped("chezmoi can't read its source with the rule", why, e.stderr)
+        kept = [t for t in targets if t not in removed]
+        if kept:
+            names = some([display_target(t) for t in kept])
+            return _Stopped(
+                f"chezmoi doesn't delete {names}: another rule wins, such as an ignore rule"
+                " or one starting with !",
+                "",
+                "",
+            )
+        more = sorted(removed - {*before, *targets})
+        if more:
+            names = some([display_target(t) for t in more])
+            return _Stopped(f"chezmoi would also delete {names}", "", "")
+        return None
 
     async def _edit_special(
         self,
@@ -2713,7 +2836,7 @@ class WriteOps:
                 if reasons:
                     text = "; ".join(f"{display_target(t)} {why}" for t, why in reasons.items())
                     return _refused(command, text)
-            if command.action == "add" or (command.rules and command.rules.unmanaged):
+            if command.action == "add" or (command.rules and command.rules.kinds):
                 # Again too: what was unmanaged at the preview may not be now.
                 reason = await self._cant_adopt(command, pf)
                 if reason is not None:
@@ -2917,7 +3040,9 @@ def eligibility(action: Action, row: ActionRow | UnmanagedEntry) -> str | None:
     if action == "ignore":
         return "its name has a line break" if "\n" in str(row.target) else None
     if isinstance(row, UnmanagedEntry):
-        assert action == "add", action
+        assert action in ("add", "remove"), action
+        if action == "remove" and "\n" in str(row.target):
+            return "its name has a line break"
         return "not a file, a directory or a symlink" if row.kind == "other" else None
     if action == "chattr":
         return _attributes_eligibility(row)
@@ -3033,6 +3158,32 @@ def _through_a_symlink(target: Path, dest_dir: Path) -> str | None:
     for path in reversed(target.parents):
         if path != dest_dir and path.is_relative_to(dest_dir) and unmanaged_kind(path) == "symlink":
             return f"reached through a symlink: {display_target(path)}"
+    return None
+
+
+def _deleted_by_a_rule(target: Path, removed: Collection[Path]) -> str:
+    """Why chezmoi can't take `target` (DEC-53)."""
+    name = display_target(target)
+    above = _inside(target, removed)
+    if above is None:
+        return f"chezmoi deletes {name} on its next apply, because of a rule in .chezmoiremove"
+    return (
+        f"{name} is in {display_target(above)}, which chezmoi deletes on its next apply,"
+        " because of a rule in .chezmoiremove"
+    )
+
+
+def _holds_the_source(target: Path, pf: Preflight) -> str | None:
+    """Why no rule may delete `target`: chezmoi obeys one that deletes its own
+    source, or the whole destination (DEC-54)."""
+    if target == pf.dest_dir:
+        return "the whole destination"
+    real = os.path.realpath
+    path = Path(real(target.parent)) / target.name  # a symlink is deleted, not followed
+    for own in (pf.source_dir, pf.working_tree):
+        source = Path(real(own))
+        if source.is_relative_to(path) or path.is_relative_to(source):
+            return "it would delete chezmoi's source on every machine"
     return None
 
 

@@ -1,5 +1,5 @@
-"""chezmoi's special files and the ignore rules cheztui writes in them
-(spec §5 *Special files*, §6 Files; DEC-13, DEC-43).
+"""chezmoi's special files and the rules cheztui writes in them
+(spec §5 *Special files*, §6 Files, Adopt; DEC-13, DEC-43, DEC-53).
 
 No chezmoi call here: finding the files by name, a rule's text, the bytes with
 rules added, and the editor's argv. `ops.py` owns when they are read, checked,
@@ -11,11 +11,12 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 IGNORE = ".chezmoiignore"
+REMOVE = ".chezmoiremove"
 
 # In any directory chezmoi reads; the config template in the source root alone.
 _FILE = re.compile(
@@ -67,9 +68,14 @@ def _files(directory: Path, *, inside: bool, top: bool = False) -> Iterator[Path
             yield path
 
 
-def ignore_file(root: Path) -> Path:
-    """The source root's ignore file: `.chezmoiignore`, unless only its `.tmpl` form is there."""
-    plain, template = root / IGNORE, root / f"{IGNORE}.tmpl"
+def has_remove_rules(files: Iterable[SpecialFile]) -> bool:
+    """Whether a remove rule can be in effect: one of the files is for them."""
+    return any(f.path.name in (REMOVE, f"{REMOVE}.tmpl") for f in files)
+
+
+def rules_file(root: Path, name: str) -> Path:
+    """The source root's file for rules: `name`, unless only its `.tmpl` form is there."""
+    plain, template = root / name, root / f"{name}.tmpl"
     return template if os.path.lexists(template) and not os.path.lexists(plain) else plain
 
 
@@ -88,6 +94,22 @@ def rule(relative: str, *, everything_in_it: bool = False) -> str:
         if chars[i].isspace():
             chars[i] = f"[{chars[i]}]"
     return "".join(chars) + ("/**" if everything_in_it else "")
+
+
+def remove_rule(relative: str) -> str:
+    """The `.chezmoiremove` pattern matching that one path (DEC-53).
+
+    chezmoi undoes a backslash there only in a path component that also holds
+    one of `*?[{`, so whatever isn't one of those is escaped inside brackets.
+    A brace can't be: chezmoi pairs those up without looking at brackets.
+    """
+    if "\n" in relative:
+        raise ValueError("a rule can't hold a line break")
+    chars = ["\\" + c if c in "*?[{" else f"[\\{c}]" if c in "\\]}!#" else c for c in relative]
+    for i in {0, len(chars) - 1}:
+        if relative[i].isspace():
+            chars[i] = f"[{relative[i]}]"
+    return "".join(chars)
 
 
 def with_rules(old: bytes, rules: Sequence[str]) -> bytes:

@@ -81,7 +81,7 @@ failing, or, for `edit` and `add`, git failing in chezmoi's source repo.
 `unmanaged` looks under `adopt.roots` in `~/.config/cheztui/config.toml`
 (`~/.config`, `~/.local/bin` and `~/.ssh` by default; one that doesn't exist is
 skipped). A directory with nothing managed in it is one line, and ignored files
-aren't listed.
+aren't listed, nor is what is inside a directory a `.chezmoiremove` rule deletes.
 
 ### The TUI
 
@@ -161,7 +161,7 @@ for the ops reference, refusals and JSON contract.
 when needed. It previews the addition and refuses managed paths or directories
 containing managed entries, so adoption cannot overwrite an existing source. It
 also refuses a path reached through a symlinked directory, which chezmoi can't
-add.
+add, and one a `.chezmoiremove` rule deletes, or inside a directory one deletes.
 
 ## Agent skill
 

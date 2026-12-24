@@ -40,7 +40,7 @@ chezmoi's own special files (`.chezmoiignore` and the rest) aren't listed.
 `unmanaged` gives `{"unmanaged": [{target, kind}]}`, `kind` being `file`,
 `dir`, `symlink` or `other` (a pipe or a socket, which can't be added). A
 directory with nothing managed in it is one entry, and what chezmoi ignores
-isn't listed. With no path it looks under the user's `adopt.roots`; a path that
+isn't listed, nor is what is inside a directory a `.chezmoiremove` rule deletes. With no path it looks under the user's `adopt.roots`; a path that
 doesn't exist or is outside the home directory exits 2.
 `verify` gives
 `{"verified": bool, "failing": [target, …]}` and exits 1 when not verified.
@@ -160,6 +160,9 @@ refusals are its safety: do what each one asks, never look for a way past it.
 - **Reached through a symlink** (`… is reached through a symlink: ~/.local`):
   chezmoi can't add a path below a symlinked directory. Tell the user, and ask
   whether to add the file at its real path instead.
+- **Deleted by a remove rule** (`… because of a rule in .chezmoiremove`):
+  chezmoi deletes that path, or the directory it is in, on every machine. Tell
+  the user, and ask whether the rule should go; never remove it yourself.
 - **Not a regular file, an external, not UTF-8**: `cheztui edit` changes one
   text file. Tell the user.
 
