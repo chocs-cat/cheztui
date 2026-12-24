@@ -895,6 +895,7 @@ src/cheztui/
     screens.py    help, command palette, session log
     settings.py   the settings screen
     views/        base.py (the list and detail panes, filter, selection)
+                  entry.py (Drift's actions and the masked body, shared)
                   drift.py files.py scripts.py data.py externals.py
                   adopt.py secrets.py health.py repo.py preview.py
     widgets/      diff.py (highlighted unified diff), confirm.py (preview
