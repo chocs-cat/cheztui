@@ -125,8 +125,8 @@ def _unchanged_in_source(
                 and entry.perm == state.mode & 0o777
             )
         case _:
-            # dump gives only file, dir, symlink and script, and a script row
-            # is `run`; anything else has nothing spec §6 says to compare.
+            # A script row is `run`, and a `git-repo` external (`command`) has
+            # no status row; neither has anything spec §6 says to compare.
             return False
 
 

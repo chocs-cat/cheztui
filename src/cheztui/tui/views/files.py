@@ -127,6 +127,8 @@ class FilesView(EntryView[Node]):
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self.expanded: set[Path] = set()
+        # While filtering, the directories above a match: worked out once per rebuild.
+        self._above_matches: set[Path] = set()
         # The head's commit line, per source, until the next refresh.
         self.commits: dict[Path, str] = {}
 
@@ -145,9 +147,7 @@ class FilesView(EntryView[Node]):
 
     def _open(self, row: Node) -> bool:
         """Whether its children are on screen."""
-        if self.filter:
-            return any(row.target in n.parents for n in self.shown)
-        return row.target in self.expanded
+        return row.target in (self._above_matches if self.filter else self.expanded)
 
     def content(self, row: Node) -> Content:
         """Indent, the directory's marker and the name; then the direction and tags
@@ -239,7 +239,8 @@ class FilesView(EntryView[Node]):
         rows = self.rows or ()
         if self.filter:
             matches = [n for n in rows if self._matches(n)]
-            wanted = {n.target for n in matches} | {p for n in matches for p in n.parents}
+            self._above_matches = {p for n in matches for p in n.parents}
+            wanted = {n.target for n in matches} | self._above_matches
             return tuple(n for n in rows if n.target in wanted)
         return tuple(n for n in rows if all(p in self.expanded for p in n.parents))
 
@@ -268,10 +269,13 @@ class FilesView(EntryView[Node]):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         row = self.current()
-        if action == "expand":  # also the key bar's: a directory, open or not
-            return row is not None and row.is_dir
-        if action == "collapse":
-            return row is not None and (bool(row.parents) or (row.is_dir and self._open(row)))
+        # The filter decides which directories are open, so nothing opens or closes under it.
+        if action == "expand":  # also the key bar's, for both keys: a directory, open or not
+            return row is not None and row.is_dir and not self.filter
+        if action == "collapse":  # or up to the directory above, filter or not
+            return row is not None and (
+                bool(row.parents) or (row.is_dir and not self.filter and self._open(row))
+            )
         if action == "toggle_contents":
             entry = row.entry if row is not None else None
             return entry is not None and entry.row is not None and entry.kind in _HAS_CONTENTS

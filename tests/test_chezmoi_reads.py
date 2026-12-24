@@ -187,6 +187,13 @@ def test_dump_fixture():
     assert entries["hello.sh"].perm is None
 
 
+def test_dump_of_a_git_repo_external():
+    """chezmoi dumps it as the command it would run, which has no name."""
+    text = '{".repo": {"type": "command", "path": "/h/.repo", "args": ["git", "clone", "u"]}}'
+    entry = parse_dump(text)[".repo"]
+    assert (entry.type, entry.name, entry.perm, entry.contents) == ("command", None, None, None)
+
+
 @pytest.mark.parametrize(
     "text",
     [

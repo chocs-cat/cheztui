@@ -78,8 +78,8 @@ class ManagedEntry:
 class DumpEntry:
     """A target-state entry from `chezmoi dump` (spec §6 Drift, DEC-15)."""
 
-    name: str
-    type: str  # chezmoi's own value: file, dir, symlink, script, ...
+    name: str | None  # None for a `command`
+    type: str  # chezmoi's own value: file, dir, symlink, script, or command (a git-repo external)
     perm: int | None
     contents: str | None
     linkname: str | None
@@ -191,9 +191,11 @@ def parse_dump(text: str) -> dict[str, DumpEntry]:
     entries = {}
     for relative, value in _json_object(text, command).items():
         f = _Fields(value, command, repr(relative))
+        type = f.text("type")
         entries[relative] = DumpEntry(
-            name=f.text("name"),
-            type=f.text("type"),
+            # A `git-repo` external is the git command chezmoi would run, with no name.
+            name=f.opt_text("name") if type == "command" else f.text("name"),
+            type=type,
             perm=f.opt_int("perm"),
             contents=f.opt_text("contents"),
             linkname=f.opt_text("linkname"),

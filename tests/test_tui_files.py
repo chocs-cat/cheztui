@@ -195,6 +195,26 @@ async def test_a_filter_finds_a_file_in_a_collapsed_directory(tmp_path):
         assert current(app) == ".dir"  # the closest row still on screen
 
 
+async def test_a_filter_leaves_no_directory_to_open_or_close(tmp_path):
+    """The key bar offers only keys that work now (DEC-3); `←` still goes up."""
+    app = make_app(FakeChezmoi.drifted(), tmp_path)
+    async with app.run_test() as pilot:
+        await settled(pilot)
+        await pilot.press("2")
+        await go_to(pilot, ".dir")
+        assert "Open" in key_bar(app)
+        await pilot.press("slash", *"inner", "enter")
+        assert current(app) == ".dir"
+        assert "←/→" not in key_bar(app)
+        assert not files(app).check_action("collapse", ())  # nothing above it either
+        await pilot.press("j", "left")
+        assert current(app) == ".dir"
+        await pilot.press("slash", "escape")
+        assert "Open" in key_bar(app)
+        await pilot.press("right")
+        assert "Close" in key_bar(app)
+
+
 async def test_selection_and_open_directories_survive_and_hidden_rows_are_left_alone(tmp_path):
     app = make_app(FakeChezmoi.drifted(), tmp_path)
     async with app.run_test() as pilot:

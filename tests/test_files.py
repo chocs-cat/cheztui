@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -93,12 +94,18 @@ def make_live(s: Scratch) -> None:
     (s.root / "pack" / "lib").write_text("lib\n")
     with tarfile.open(s.root / "pack.tgz", "w:gz") as tar:
         tar.add(s.root / "pack", "pack")
+    repo = s.root / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "inside").write_text("inside\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "repo"], check=True)
     (s.source / ".chezmoiexternal.toml").write_text(
         "".join(
             f'["{target}"]\n    type = "{kind}"\n    url = "file://{s.root / url}"\n{extra}'
             for target, kind, url, extra in (
                 (".vendor/tool", "file", "extfile", ""),
                 (".arch", "archive", "pack.tgz", "    stripComponents = 1\n"),
+                (".repo", "git-repo", "repo", ""),
             )
         )
     )
@@ -151,6 +158,7 @@ def test_live_files_and_status_json(scratch: Scratch, capsys):
         ".link": ("symlink_dot_link", "symlink", ["link"], None),
         ".nothing": ("dot_nothing.tmpl", "file", ["tmpl"], None),
         ".old": (None, "remove", [], "src"),
+        ".repo": (None, "dir", ["ext"], None),  # one entry: chezmoi leaves its files to git
         ".tool": ("executable_dot_tool", "file", ["exec"], None),
         ".vendor": (None, "dir", ["dir"], None),
         ".vendor/tool": (None, "file", ["ext"], "you"),
