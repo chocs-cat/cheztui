@@ -172,7 +172,7 @@ async def test_palette_lists_what_works_on_drift(tmp_path):
             "Session log  l",
             "Settings  ,",
             "Help  ?",
-            "Quit  q",
+            "Quit (a running write finishes first)  q",
         ]
 
 

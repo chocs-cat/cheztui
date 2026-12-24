@@ -65,7 +65,7 @@ GLOBAL: tuple[Key, ...] = (
     Key("R", "Reveal masked values in the detail pane", (("R", "reveal"),), palette=True),
     Key(",", "Settings", (("comma", "settings"),), palette=True),
     Key("?", "Help", (("question_mark", "help"),), label="Help", bar=3, palette=True),
-    Key("q", "Quit", (("q", "quit"),), palette=True),
+    Key("q", "Quit (a running write finishes first)", (("q", "quit"),), palette=True),
     Key(
         "esc",
         "Cancel the preview being prepared, or the read in progress",

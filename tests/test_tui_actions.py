@@ -787,3 +787,50 @@ async def test_a_cancelled_refresh_after_a_write_replaces_the_result(tmp_path, r
         assert logged(app) == ["applied ~/.tool (no commit)", "refresh cancelled"]
         release.set()
         await settled(pilot)
+
+
+# --- Quitting while a write runs (spec §5; DEC-27) ----------------------------------------
+
+
+@pytest.mark.parametrize("quit_key", ["q", "ctrl+q"])
+@pytest.mark.parametrize("fails", [False, True])
+async def test_quitting_waits_for_the_running_write_and_prints_its_result(
+    tmp_path, root, capsys, quit_key, fails
+):
+    app, fake, _ = drift_app(root, tmp_path)
+    finished: list[tuple[str, ...]] = []
+
+    def finish(call: tuple[str, ...], env: Mapping[str, str] | None) -> Completed | None:
+        if subcommand(call)[:1] != ("apply",) or "--dry-run" in call:
+            return None
+        finished.append(call)
+        return Completed(call, int(fails), b"", b"chezmoi: it broke\n" if fails else b"")
+
+    async with app.run_test() as pilot:
+        await settled(pilot)
+        await move_to(pilot, ".tool")
+        await pilot.press("a")
+        await until_modal(pilot)
+        fake.reply(finish)
+        release = fake.hold("apply")
+        # A read still under way must not wipe the reason off the log line.
+        read = fake.hold("symbolic-ref")
+        app.start_read()
+        await pilot.press("enter")
+        await until(pilot, lambda: len(writes(fake)) == 1)
+        await pilot.press(quit_key)
+        read.set()
+        await until(pilot, lambda: not app.reading)
+        await pilot.press("escape", quit_key)
+        assert app.is_running
+        assert log_line(app) == "running… cheztui quits when this write has finished"
+        assert finished == []
+        release.set()
+        await until(pilot, lambda: not app.is_running)
+    assert len(finished) == 1
+    printed = capsys.readouterr().err
+    if fails:
+        assert "✗ " in printed
+        assert "it broke" in printed
+    else:
+        assert "applied ~/.tool (no commit)" in printed
