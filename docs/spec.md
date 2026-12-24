@@ -569,21 +569,36 @@ Bring files under management, or decide to ignore them. Two sections:
 unmanaged entries, and the ignore rules in effect.
 
 - **Unmanaged:** `chezmoi unmanaged` under `adopt.roots` (§9), as a tree. A
-  root that doesn't exist is skipped. chezmoi lists a wholly unmanaged
-  directory as one entry; expanding it lists its children from disk, less
-  those chezmoi says are ignored.
+  root that doesn't exist is skipped, and with none left nothing is listed.
+  chezmoi lists a wholly unmanaged directory as one entry; expanding it lists
+  its children from disk, less those chezmoi says are ignored (`chezmoi
+  unmanaged <children…>` leaves them out). A symlink is one entry, never
+  expanded.
 - **Ignore rules** (DEC-45): each pattern of every `.chezmoiignore` in the
   source, as rendered on this machine, with the file it comes from. cheztui
   doesn't match patterns itself, so it doesn't list what each rule hides.
 - **Detail:** size, mode and a file's contents, read from disk and masked by
   the line-level rules and `always_mask`.
-- **Keys:** `a` add (flag picker: template, encrypt, exact, follow, create) ·
+- **Keys**, which act on the selection as Files' do (DEC-48): `a` add (flag
+  picker: template, encrypt, exact, follow, create) ·
   `i` ignore (adds a rule to `.chezmoiignore`) · `X` delete on every machine
   (adds a rule to `.chezmoiremove`) · `u` un-ignore (removes the selected
   rule).
 - **Add** runs `chezmoi add` with the refusals of `cheztui add` (§8 *New
-  files*). The preview shows chezmoi's secret warnings, and warns when a file
-  matching `always_mask` would be added unencrypted.
+  files*), checked again just before the command: adding an entry that has
+  become managed would overwrite its source. A selection is added together, in
+  one commit. The preview shows chezmoi's secret warnings, and warns when a
+  file matching `always_mask` would be added unencrypted, one inside a chosen
+  directory or behind a followed symlink included; such a file is masked whole.
+- **Add's flags** start unset, and the picker offers those every chosen entry
+  can take. A file takes `template`, `encrypt` and `create`; a directory takes
+  them for the files in it, and `exact`; a symlink takes `follow` when it
+  points at a regular file, and a file's flags only along with it. `encrypt`
+  is offered only when chezmoi has encryption configured, and `exact` only
+  when the directory's parent is managed or is the destination (DEC-52).
+- **Ignore** follows §5 *Rules*. The entry isn't managed to begin with, so a
+  rule has no effect, and is taken back out, when `chezmoi unmanaged` still
+  lists the entry or something in it.
 - **Delete on every machine** (DEC-46) writes only the rule. The preview shows
   it and says that every machine deletes its copy on its next apply, and that
   the repo holds none. Here the target becomes a drift row, deleted when it is
@@ -712,8 +727,10 @@ renamed (DEC-19).
   direction in `status`, or `null`. chezmoi's special files aren't listed.
 - `unmanaged --json`: `{"unmanaged": [{"target", "kind"}]}` in the same
   order, `kind` being `file`, `dir`, `symlink` or `other`. It looks under the
-  paths given, else `adopt.roots`; a given path that doesn't exist is a usage
-  error, a missing root is skipped. A wholly unmanaged directory is one entry.
+  paths given, else `adopt.roots`; a given path that doesn't exist or is
+  outside the destination is a usage error, a missing root is skipped. A
+  wholly unmanaged directory is one entry, and nothing in it is listed again
+  when paths overlap. A managed or ignored path lists nothing.
 
 Both exit 0 whatever they list, and without `--json` print one line per entry.
 
@@ -889,6 +906,11 @@ saves. Each table arrives with the feature that reads it: v0.1 reads `[ui]`,
 - A file that can't be read or isn't valid TOML, or a known value of the wrong
   type or out of range, is a config error: CLI exit 2, and the TUI doesn't
   start. So is a `ui.theme` Textual doesn't know, checked when the TUI starts.
+- `adopt.roots` are paths, not globs: a leading `~/` is the destination
+  directory, and one that starts with neither `~/` nor `/` is relative to it,
+  as for the masking globs (DEC-26). A root outside the destination is an
+  error naming it: exit 2 from `cheztui unmanaged`, and shown in the Adopt
+  view, which alone it affects.
 - Saving keeps the file's comments and order, and writes in place, so a
   symlinked config stays a symlink.
 

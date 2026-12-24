@@ -720,3 +720,19 @@ Sending the user to fix the file outside cheztui, and undoing their edit, were
 the alternatives.
 
 *Where:* `docs/spec.md` §5 (Special files).
+
+## DEC-52: Adopt offers `exact` only under a managed parent (2026-12)
+
+`chezmoi add` also adds the parent directories chezmoi doesn't manage yet. On
+chezmoi 2.60, `--exact` marks those exact too: `add --exact ~/.config/app` with
+`~/.config` unmanaged makes `~/.config` exact, and the next apply deletes
+everything in it that chezmoi doesn't manage (chezmoi 2.71 marks only the
+directory named). So Adopt offers `exact` only when the directory's parent is
+already managed or is the destination, where both versions do the same.
+Otherwise the directory is added without it, and `exact` can be set in Files
+afterwards.
+
+Raising the floor (DEC-21), allowing it by chezmoi's version, and setting it
+with `chattr` after the add, in a second commit, were the alternatives.
+
+*Where:* `docs/spec.md` §6 (Adopt).
