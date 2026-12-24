@@ -1027,8 +1027,9 @@ src/cheztui/
   chezmoi.py      async wrapper around the chezmoi binary (--no-tty,
                   --config/--source, -n); typed parsers for each JSON output
   git.py          source-repo queries (porcelain status, ahead/behind, log, HEAD)
-  special.py      chezmoi's special files: finding them, ignore-rule text,
-                  the editor's argv (pure; ops.py reads, writes and commits)
+  special.py      chezmoi's special files: finding them, ignore- and
+                  remove-rule text, the rules in a file, the editor's argv
+                  (pure; ops.py reads, writes and commits)
   edit.py         ops-spec engine + `_editor` entry point (in-place writes)
   secrets.py      masking
   state.py        chezmoi persistent-state reads/resets
