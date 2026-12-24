@@ -33,7 +33,7 @@ ships a skill that teaches agents to drive `cheztui edit`, as corral ships
 
 - Replacing chezmoi. cheztui shells out to the `chezmoi` binary for every
   read and write; it never parses or writes the source state format itself,
-  except where noted (reading `.chezmoiignore`/`.chezmoiexternal` for display).
+  except where noted (chezmoi's own special files, §5 *Special files*).
 - A git client. Repo features are read-mostly.
 - Windows support.
 
@@ -188,12 +188,16 @@ empty target list never becomes an unscoped chezmoi call.
 | apply | `apply --force --recursive=false <targets…>` |
 | re-add | `re-add --recursive=false <targets…>` |
 | forget | `forget --force <targets…>` |
+| destroy | `destroy --force <targets…>` |
+| attributes | `chattr -- <modifiers> <targets…>` |
 | interactive edit | `edit --apply <target>` |
 | interactive merge | `merge <targets…>` |
 
 - Apply is non-recursive so ticking a directory cannot apply unticked
-  children. Forgetting a directory also forgets its managed descendants, so
-  the preview includes them.
+  children. Forgetting or destroying a directory takes its managed descendants
+  too, so the preview includes them. An external under a forgotten directory
+  stays managed, so the preview lists it as left out, an archive or repo as one
+  entry rather than file by file.
 - Eligibility comes from chezmoi metadata, never decoded source prefixes
   (DEC-13, DEC-15). Re-add takes existing regular files with a source, not
   templates, scripts or externals. Merge takes regular files on both sides,
@@ -209,6 +213,41 @@ empty target list never becomes an unscoped chezmoi call.
 - A template's source is read through chezmoi (`execute-template` with
   `include`, which doesn't render it). Rendered text and decrypted bodies stay
   in memory.
+
+**Destroy** (DEC-44) deletes the target from the destination, the source and
+chezmoi's state. Other machines keep their copy, and the preview says so. It
+is confirmed by typing, not by `enter` alone.
+
+- `chezmoi destroy` on a directory deletes everything in it, and its dry run
+  doesn't show the files chezmoi doesn't manage. So a directory holding
+  anything unmanaged (ignored files included) or an external is refused,
+  naming what is in the way. The check runs when the plan is prepared and
+  again just before the command.
+- An external, or an entry with no source, can't be destroyed.
+
+**Special files** (DEC-43). chezmoi has no command that edits
+`.chezmoiignore`, `.chezmoiremove`, `.chezmoiexternal.*` or its other special
+files, so cheztui writes them in the source itself, on the same write path:
+
+- The source root is what `chezmoi source-path` prints, so `.chezmoiroot` is
+  honoured.
+- When chezmoi auto-commits (DEC-23), cheztui commits that one file through
+  `chezmoi git`, and pushes it when `git.autoPush` is on. Otherwise the change
+  waits in the source tree, and the result says so.
+- After the write and before the commit, chezmoi must still be able to read
+  its source: one bad pattern, or a remove rule that matches a managed entry,
+  makes every chezmoi command fail. If it can't, a rule cheztui wrote is taken
+  back out, restoring the file's exact bytes; an edit made in the user's
+  editor is kept, uncommitted, and the error says why.
+- Editing one is an interactive write (DEC-4). Adding or removing a rule is
+  previewed as a diff of the file. Under `-n` cheztui writes and commits
+  nothing.
+- **Rules.** A rule cheztui adds matches that one path (and, for a directory,
+  everything in it), whatever characters the path holds; a path that can't be
+  written so is refused. Rules go in the source root's file, which is created
+  if missing. A rule is removed only when exactly one line of its file is that
+  rule as rendered; one a template computes is refused, pointing at editing
+  the file.
 
 **Interactive dry runs** (DEC-29). `-n` never launches an editor or merge
 tool: chezmoi's `edit --apply --dry-run` still edits the source. The result
@@ -345,7 +384,9 @@ would run.
   the selection; `e`, `m`, `d` and `t` on the current row.
 - **Apply all** (`A`): the preview lists every drift row. `src→` and `run`
   rows start ticked; `you→` and `both` rows start unticked and marked as
-  overwriting your change (DEC-16).
+  overwriting your change. A row whose apply deletes the target (second column
+  `D`: a remove rule, or an extra file in an exact directory) also starts
+  unticked, marked as deleting it (DEC-16).
 
 **Rows and detail in the TUI** (DEC-34):
 
@@ -387,21 +428,38 @@ would run.
 
 ### 2 · Files
 
-All managed entries, as a collapsible tree of targets.
+Every managed entry, as a collapsible tree of targets, and the one place to do
+anything to any of them (DEC-42).
 
 - **Rows:** `chezmoi managed --format=json --path-style=all`, tree-shaped,
-  with drift markers from the Drift view and attribute tags.
-- **Detail:** target/source paths, attributes (template, encrypted,
-  executable, private, readonly, exact, empty, symlink, run-once…), size,
-  last commit touching the source file.
-- **Keys:** `space` expand/collapse · `e` edit · `v` view (`chezmoi cat`,
-  masked) · `c` chattr (attribute picker, pre-filled from current state) ·
-  `x` forget · `X` destroy (typed confirmation) · `i` add an ignore rule ·
-  `o` open the source file in `$EDITOR` without apply (palette only).
-- chezmoi's own special files (`.chezmoiignore`, `.chezmoiremove`,
-  `.chezmoiexternal.*`, `.chezmoidata/`, `.chezmoitemplates/`,
-  `.chezmoiscripts/`, `.chezmoiversion`, config template) appear in a
-  `chezmoi` group at the top.
+  scripts and externals included, with the Drift view's direction and tags on
+  drifted rows. A collapsed directory shows that something in it has drifted.
+  An entry a remove rule deletes is marked as such.
+- **Special files:** `.chezmoiignore`, `.chezmoiremove`, `.chezmoiexternal.*`,
+  `.chezmoidata`, `.chezmoitemplates/`, `.chezmoiscripts/`, `.chezmoiversion`
+  and the config template are in a `chezmoi` group at the top, found by name
+  under the source root. They can be viewed and edited (§5 *Special files*),
+  nothing else.
+- **Detail:** target and source paths, attributes, size, the last commit
+  touching the source file, and the drift detail for a drifted row; the body
+  is the diff when drifted, the target state's contents otherwise, masked as
+  Drift's is, with `R` to reveal.
+- **Drift's actions** work here with the same keys, eligibility, preview and
+  selection rules: `enter` default fix · `a` apply · `r` re-add · `m`/`M`
+  merge · `e` edit · `d` full diff · `t` rendered template · `x` forget. Apply
+  all stays in Drift.
+- **Its own actions:** `v` view the contents (`chezmoi cat`) · `c` attributes ·
+  `X` destroy (§5 *Destroy*) · `i` ignore · `o` edit the source without
+  applying (`chezmoi edit <target>`, palette only). `space` stays the global
+  select.
+- **Attributes** (`c`) opens a picker filled with the current state, offering
+  only what the entry's type takes, and encryption only when chezmoi has it
+  configured. What chezmoi's metadata doesn't report (`exact`, `empty`,
+  `create`, …) comes from a `chezmoi chattr --dry-run`, which prints nothing
+  when the entry already has the attribute; never from source names (DEC-15).
+  Those dry runs come after the pre-flight, like a preview's.
+- **Ignore** (`i`) adds a rule to `.chezmoiignore`. chezmoi then leaves the
+  target alone; the target and its source both stay, and the preview says so.
 
 ### 3 · Scripts
 
@@ -450,20 +508,32 @@ The template workbench.
 
 ### 6 · Adopt
 
-Bring files under management, or decide to ignore them.
+Bring files under management, or decide to ignore them. Two sections:
+unmanaged entries, and the ignore rules in effect.
 
-- **Rows:** `chezmoi unmanaged` under configured roots (default
-  `~/.config`, `~/.local/bin`, `~/.ssh`; set in config), as a tree. A second
-  section lists `chezmoi ignored` entries, each with the `.chezmoiignore`
-  rule that matched (cheztui renders `.chezmoiignore` with
-  `execute-template` and matches the patterns itself; best-effort).
-- **Detail:** file preview (masked), size, mode.
-- **Keys:** `a` add (flag picker: template, encrypt, exact, follow,
-  recursive, create, empty) · `i` ignore (writes a rule to `.chezmoiignore`
-  through `cheztui edit`, with a preview) · `X` add a `.chezmoiremove` entry,
-  so chezmoi deletes the file on every machine (as Files' `X` destroys;
-  `R` stays the global reveal, DEC-22) · `u` un-ignore (removes the matching
-  rule, with preview).
+- **Unmanaged:** `chezmoi unmanaged` under `adopt.roots` (§9), as a tree. A
+  root that doesn't exist is skipped. chezmoi lists a wholly unmanaged
+  directory as one entry; expanding it lists its children from disk, less
+  those chezmoi says are ignored.
+- **Ignore rules** (DEC-45): each pattern of every `.chezmoiignore` in the
+  source, as rendered on this machine, with the file it comes from. cheztui
+  doesn't match patterns itself, so it doesn't list what each rule hides.
+- **Detail:** size, mode and a file's contents, read from disk and masked by
+  the line-level rules and `always_mask`.
+- **Keys:** `a` add (flag picker: template, encrypt, exact, follow, create) ·
+  `i` ignore (adds a rule to `.chezmoiignore`) · `X` delete on every machine
+  (adds a rule to `.chezmoiremove`) · `u` un-ignore (removes the selected
+  rule).
+- **Add** runs `chezmoi add` with the refusals of `cheztui add` (§8 *New
+  files*). The preview shows chezmoi's secret warnings, and warns when a file
+  matching `always_mask` would be added unencrypted.
+- **Delete on every machine** (DEC-46) writes only the rule. The preview shows
+  it and says that every machine deletes its copy on its next apply, and that
+  the repo holds none. Here the target becomes a drift row, deleted when it is
+  applied.
+- **Reads** run when the view is first shown, and with each refresh while it
+  is showing, so a slow scan never delays the other views. The roots are not
+  watched.
 
 ### 7 · Secrets & Encryption
 
@@ -576,6 +646,18 @@ renamed (DEC-19).
   `failing` is every status row whose second column is set, scripts
   included, as absolute targets in the Drift view's sort order. Exit 0 when
   verified, 1 when not.
+
+- `files --json`: `{"files": [{"target", "source", "kind", "tags",
+  "drift"}]}`, by absolute target path in code-point order. `target`,
+  `source` and `tags` are as in `status`; `kind` is `file`, `dir`, `symlink`,
+  `script` or `remove` (a remove rule's target); `drift` is the row's
+  direction in `status`, or `null`. chezmoi's special files aren't listed.
+- `unmanaged --json`: `{"unmanaged": [{"target", "kind"}]}` in the same
+  order, `kind` being `file`, `dir`, `symlink` or `other`. It looks under the
+  paths given, else `adopt.roots`; a given path that doesn't exist is a usage
+  error, a missing root is skipped. A wholly unmanaged directory is one entry.
+
+Both exit 0 whatever they list, and without `--json` print one line per entry.
 
 Without `--json`, `status` prints one line per row in the same order: the
 direction as the Drift view shows it, the two status columns, the target, the
@@ -881,10 +963,9 @@ the write path, masking, watching, the `status`, `verify`, `edit` and `add`
 commands, and the agent skill.
 
 **v0.2 — Files and Adopt**
-- Files view (tree, attributes, chattr picker, forget/destroy, special
-  files group).
-- Adopt view (unmanaged, ignored with matched rule, add flags, ignore,
-  `.chezmoiremove`).
+- Files view (tree, Drift's actions, attribute picker, destroy, ignore,
+  special files group).
+- Adopt view (unmanaged, ignore rules, add flags, `.chezmoiremove`).
 - CLI: `files`, `unmanaged`.
 
 **v0.3 — Scripts and Data**
