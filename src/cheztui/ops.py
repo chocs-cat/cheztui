@@ -26,6 +26,7 @@ import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import islice
 from pathlib import Path
 from typing import Literal, TypeVar
 
@@ -1866,24 +1867,34 @@ class WriteOps:
                     return f"{display_target(target)} {reason}"
         return None
 
-    async def _cant_be_exact(self, directory: Path, pf: Preflight) -> str | None:
-        """What in an unmanaged directory would make every later `chezmoi status`
-        and `apply` fail if it were exact, or None (spec §6 *Add's flags*)."""
+    async def _cant_be_exact(
+        self, directory: Path, pf: Preflight, *, managed: bool = False
+    ) -> str | None:
+        """What in a directory would make every later `chezmoi status` and `apply`
+        fail if it were exact, or None (spec §6 *Attributes*, *Add's flags*).
+
+        Adding makes the directories inside exact too; `chattr` on a managed one
+        doesn't, so there only what is directly in it counts.
+        """
         try:
-            found = await asyncio.to_thread(_special_files, directory)
+            found = await asyncio.to_thread(_special_files, directory, deep=not managed)
         except OSError as e:
+            if managed and isinstance(e, FileNotFoundError):
+                return None  # the next apply makes it
             return f"can't take exact: can't check what is in it: {e.strerror}"
         if not found:
             return None
         # `chezmoi unmanaged` never lists these, so only adding says which are ignored.
-        done = await self._add_dry_run(directory, ())
-        said = "\n" + _decode(done.stderr)
+        # A managed directory isn't asked about whole: chezmoi would prompt for its templates.
+        said = "\n"
+        for path in found if managed else [directory]:
+            done = await self._add_dry_run(path, ())
+            if done.returncode == 0:
+                said += _decode(done.stderr)
 
         def ignored(path: Path) -> bool:
             above = [p for p in (path, *path.parents) if p.is_relative_to(directory)]
-            return done.returncode == 0 and any(
-                f"\n{_IGNORING}{p.relative_to(pf.dest_dir)}\n" in said for p in above
-            )
+            return any(f"\n{_IGNORING}{p.relative_to(pf.dest_dir)}\n" in said for p in above)
 
         names = [_one_line(str(p.relative_to(directory))) for p in found if not ignored(p)]
         if not names:
@@ -2283,6 +2294,8 @@ class WriteOps:
                         state.append((attribute, _all_or_none(["enc" in r.tags for r in taken])))
                     continue
                 unset = await self._changed(f"+{attribute}", taken, pf)
+                if attribute == "exact" and await self._cant_all_be_exact(sorted(unset), pf):
+                    continue
                 rest = [row for row in taken if row.target not in unset]
                 if rest and len(await self._changed(f"-{attribute}", rest, pf)) < len(rest):
                     continue  # one of them can't take it
@@ -2303,6 +2316,14 @@ class WriteOps:
             prefix = tuple(self.chezmoi.argv())
             if changes:
                 entries, taken = await self._attribute_entries(rows, pf)
+                if changes.get("exact") and not pf.blocked:
+                    dirs = [row.target for row in taken if row.kind == "dir"]
+                    unfit_dirs = await self._cant_all_be_exact(dirs, pf)
+                    entries = tuple(
+                        _left_out(e, unfit_dirs[e.target]) if e.target in unfit_dirs else e
+                        for e in entries
+                    )
+                    taken = [row for row in taken if row.target not in unfit_dirs]
             else:
                 entries = tuple(
                     replace(e, selected=False, excluded=e.excluded or "nothing to change")
@@ -2357,6 +2378,17 @@ class WriteOps:
             ]
         taken = [r for e, r in zip(entries, rows, strict=True) if e.excluded is None]
         return tuple(entries), taken
+
+    async def _cant_all_be_exact(self, dirs: Sequence[Path], pf: Preflight) -> dict[Path, str]:
+        """The managed directories `exact` would break chezmoi on, each with why."""
+        reasons = {}
+        for target in dirs:
+            reason = await sanitized(
+                self._cant_be_exact(target, pf, managed=True), None, whole=True
+            )
+            if reason is not None:
+                reasons[target] = reason
+        return reasons
 
     async def _chattr(self, modifiers: str, rows: Sequence[FileEntry]) -> Completed:
         """One `chattr` dry run. Its output is transient: it can hold clear text."""
@@ -3139,9 +3171,13 @@ class WriteOps:
             if command.action == "destroy":
                 # Again, on what is there now: a preview can stay open (DEC-44).
                 reasons = await self._in_the_way(command.targets, pf)
-                if reasons:
-                    text = "; ".join(f"{display_target(t)} {why}" for t, why in reasons.items())
-                    return _refused(command, text)
+            elif command.action == "chattr" and "+exact" in plan.modifiers.split(","):
+                reasons = await self._cant_all_be_exact(command.targets, pf)
+            else:
+                reasons = {}
+            if reasons:
+                text = "; ".join(f"{display_target(t)} {why}" for t, why in reasons.items())
+                return _refused(command, text)
             if command.action == "add" or (command.rules and command.rules.kinds):
                 # Again too: what was unmanaged at the preview may not be now.
                 reason = await self._cant_adopt(command, pf)
@@ -3538,15 +3574,18 @@ def _way_to(path: Path) -> set[tuple[int, int]]:
     return way
 
 
-def _special_files(directory: Path) -> list[Path]:
-    """The pipes, sockets and devices at any depth; a directory that can't be listed raises."""
+def _special_files(directory: Path, *, deep: bool) -> list[Path]:
+    """The pipes, sockets and devices in a directory, or at any depth; one that
+    can't be listed raises."""
 
     def fail(error: OSError) -> None:
         raise error
 
     return [
         path
-        for root, _, files in os.walk(directory, onerror=fail, followlinks=False)
+        for root, _, files in islice(
+            os.walk(directory, onerror=fail, followlinks=False), None if deep else 1
+        )
         for path in (Path(root) / name for name in files)
         if unmanaged_kind(path) == "other"
     ]

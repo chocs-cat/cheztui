@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from collections.abc import Mapping
 
 import pytest
@@ -251,6 +253,51 @@ async def test_live_warnings_say_what_the_next_apply_deletes(scratch: Scratch):
     assert {p.name for p in (home / ".d").iterdir()} == {"f", "sub", "ignored"}
     assert (home / ".d" / "sub" / "deeper").exists()
     assert not (home / ".empty").exists()
+
+
+@requires_chezmoi
+async def test_live_exact_leaves_chezmoi_working(scratch: Scratch):
+    """A pipe chezmoi doesn't ignore, directly in an exact directory, breaks `status`."""
+    setup_kinds(scratch)
+    for name in ("dot_ok/sub/f", "dot_ok/t.tmpl", "dot_gone/f", "dot_via/f"):
+        path = scratch.source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n")
+    (scratch.source / ".chezmoiignore").write_text(".ok/skip\n")
+    scratch.run("apply", "--force")
+    scratch.commit_all("more")
+    h = scratch.home
+    rows = await entries(scratch)
+    (h / ".ok" / "t").write_text("drifted\n")  # adding `.ok` whole would prompt
+    for name in (".d/p", ".ok/skip", ".ok/sub/p", ".x/p"):
+        os.mkfifo(h / name)
+    shutil.rmtree(h / ".gone")
+    (h / ".via").rename(h / "real")
+    (h / ".via").symlink_to("real")
+    os.mkfifo(h / "real" / "p")  # chezmoi reads an exact directory through a symlink
+    write = live_ops(scratch)
+    holds = "can't take exact: it holds a pipe, a socket or a device: p"
+    for name in (".d", ".via"):
+        assert "exact" not in await state(write, rows[name])
+        plan = await write.prepare_attributes([rows[name], rows[".ok"]], {"exact": True})
+        assert {e.target.name: e.excluded for e in plan.entries} == {name: holds, ".ok": None}
+        assert [c.targets for c in plan.commands] == [(h / ".ok",)]
+    # The way out of one that is exact already.
+    assert (await state(write, rows[".x"]))["exact"] is True
+    await run_plan(write, await write.prepare_attributes([rows[".x"]], {"exact": False}))
+
+    chosen = [rows[".gone"], rows[".ok"]]
+    assert (await state(write, *chosen))["exact"] is False
+    plan = await write.prepare_attributes(chosen, {"exact": True})
+    os.mkfifo(h / ".ok" / "p")  # one appears during the preview
+    before = snapshot(scratch)
+    (refused,) = (await write.execute(plan, confirmed=True)).results
+    assert (refused.outcome, refused.error) == ("refused", f"~/.ok {holds}")
+    assert snapshot(scratch) == before
+    (h / ".ok" / "p").unlink()
+    await run_plan(write, plan)
+    assert {"exact_dot_gone/f", "exact_dot_ok/sub/f"} <= sources(scratch)
+    scratch.run("status")
 
 
 @requires_chezmoi

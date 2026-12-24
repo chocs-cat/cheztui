@@ -527,6 +527,11 @@ anything to any of them (DEC-42).
   - An external, an entry with no source and one a rule removes are left out,
     with the reason. So is a template script: whatever `chattr` changes on
     one, it also drops the `.tmpl` (DEC-50).
+  - `exact` isn't offered while a directory it would be set on directly holds a
+    pipe, a socket or a device chezmoi doesn't ignore: every later
+    `chezmoi status` and `apply` would fail on it. Only that directory becomes
+    exact, so what is deeper doesn't matter. The preview leaves such a directory
+    out with the reason, and it is checked again just before the command.
   - It acts on the selection, like Drift's actions. It offers what every
     entry it takes can have; an attribute only some of them have shows as
     mixed, and stays as it is on each unless the user sets it. With nothing
