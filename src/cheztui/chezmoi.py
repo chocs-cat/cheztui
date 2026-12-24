@@ -279,9 +279,10 @@ class Chezmoi:
         argv: list[str],
         runner: Runner | None = None,
         env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
     ) -> Completed:
         try:
-            return await (runner or self.runner)(argv, env=env)
+            return await (runner or self.runner)(argv, env=env, stdin=stdin)
         except FileNotFoundError as e:
             raise ChezmoiUnavailable(f"{self.binary} not found") from e
 
@@ -291,6 +292,7 @@ class Chezmoi:
         check: bool = True,
         runner: Runner | None = None,
         env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
     ) -> Completed:
         """Run a chezmoi command; with `check`, a non-zero exit raises `ChezmoiFailed`.
 
@@ -298,7 +300,7 @@ class Chezmoi:
         terminal runner does for an interactive write, and `env` is merged
         over the process environment (spec §10). The argv is the same.
         """
-        done = await self._exec(self.argv(*args), runner, env)
+        done = await self._exec(self.argv(*args), runner, env, stdin)
         if check and done.returncode != 0:
             raise ChezmoiFailed(
                 done.argv, done.returncode, done.stderr.decode("utf-8", errors="replace")
@@ -417,6 +419,13 @@ class Chezmoi:
         """Literal source bytes, preserving UTF-8 and line endings (spec §8, DEC-31)."""
         template = "{{ include " + go_quote(source) + " }}"
         return (await self.run("execute-template", template)).stdout
+
+    async def render(self, template: bytes) -> bytes:
+        """What a template's text gives on this machine. `.chezmoi.sourceFile` isn't
+        the path of the file it came from (spec §6 *Ignore rules*)."""
+        if not template:
+            return b""
+        return (await self.run("execute-template", stdin=template)).stdout
 
     async def decrypt(self, source: Path) -> bytes:
         return (await self.run("decrypt", str(source))).stdout

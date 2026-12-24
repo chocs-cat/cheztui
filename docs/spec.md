@@ -281,9 +281,9 @@ files, so cheztui writes them in the source itself, on the same write path:
   says so. So is a remove rule when `chezmoi managed --include=remove` doesn't
   list its target, an ignore rule or a `!` rule winning over it, or lists
   another path it didn't list before.
-- **Removing a rule.** A rule is removed only when exactly one line of its file
-  is that rule as rendered; one a template computes is refused, pointing at
-  editing the file. The file must then render to the same rules less that one,
+- **Removing a rule.** A rule is removed only when it is in effect once and
+  exactly one line of its file is that rule as rendered; one a template
+  computes, or that is there twice, is refused, pointing at editing the file. The file must then render to the same rules less that one,
   and chezmoi must still read its source; otherwise the file's exact bytes are
   put back. Rules removed together from one file are one write and one commit;
   each file has its own.
@@ -592,7 +592,8 @@ unmanaged entries, and the ignore rules in effect.
   Patterns are shown as chezmoi reads them, without comments, those starting
   with `!` included, and masked like the file's body. A file is rendered with
   `chezmoi execute-template`, where `.chezmoi.sourceFile` isn't the file's own
-  path. One that doesn't render shows its error in its place.
+  path. The rules of a file that calls a password-manager function are masked
+  whole. One that doesn't render shows its error in its place.
 - **Detail:** size, mode and a file's contents, read from disk and masked by
   the line-level rules and `always_mask`, whose globs match its real path too.
   Only a regular file is read, and one

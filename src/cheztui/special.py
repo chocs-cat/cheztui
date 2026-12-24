@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -68,6 +68,16 @@ def _files(directory: Path, *, inside: bool, top: bool = False) -> Iterator[Path
             yield path
 
 
+def ignore_files(files: Iterable[SpecialFile]) -> tuple[SpecialFile, ...]:
+    """Those chezmoi reads ignore rules from: not one kept among templates or data."""
+    return tuple(
+        f
+        for f in files
+        if f.path.name in (IGNORE, f"{IGNORE}.tmpl")
+        and not _DIRS.intersection(f.relative.split("/")[:-1])
+    )
+
+
 def has_remove_rules(files: Iterable[SpecialFile]) -> bool:
     """Whether a remove rule can be in effect: one of the files is for them."""
     return any(f.path.name in (REMOVE, f"{REMOVE}.tmpl") for f in files)
@@ -110,6 +120,31 @@ def remove_rule(relative: str) -> str:
         if relative[i].isspace():
             chars[i] = f"[{relative[i]}]"
     return "".join(chars)
+
+
+# As chezmoi's own code has them: a comment starts the line or follows a space,
+# and Go's idea of a space, which isn't Python's, is trimmed from the ends.
+_COMMENT = re.compile(r"(?:\A|[\t\n\f\r ]+)#.*\Z")
+_SPACE = "\t\n\v\f\r \x85\xa0\u1680\u2028\u2029\u202f\u205f\u3000" + "".join(
+    map(chr, range(0x2000, 0x200B))
+)
+
+
+def rule_on(line: str) -> str:
+    """The rule chezmoi reads on a line of a rendered rules file, or nothing."""
+    return _COMMENT.sub("", line.removesuffix("\r")).strip(_SPACE)
+
+
+def rule_lines(text: str) -> list[tuple[int, str]]:
+    """Each rule with its line's index. Lines end at `\\n` alone, as for chezmoi."""
+    found = ((i, rule_on(line)) for i, line in enumerate(text.split("\n")))
+    return [(i, r) for i, r in found if r]
+
+
+def without_lines(old: bytes, lines: Collection[int]) -> bytes:
+    """The file less those lines, by index, each with its ending."""
+    kept = re.findall(rb"[^\n]*\n|[^\n]+", old)
+    return b"".join(line for i, line in enumerate(kept) if i not in lines)
 
 
 def with_rules(old: bytes, rules: Sequence[str]) -> bytes:

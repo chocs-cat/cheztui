@@ -24,7 +24,7 @@ each depending only on the ones above it; they arrive with the milestones:
 | `git.py` | source-repo queries: porcelain status, ahead/behind, log, `HEAD` |
 | `config.py` | `~/.config/cheztui/config.toml`, loaded and saved with tomlkit |
 | `edit.py` | the ops-spec engine and the `_editor` entry point |
-| `special.py` | chezmoi's special files: finding them, the text of ignore and remove rules, the editor to open |
+| `special.py` | chezmoi's special files: finding them, the text of ignore and remove rules and the rules in a file, the editor to open |
 | `secrets.py`, `watch.py` | masking, file watching |
 | `state.py`, `preview.py` | chezmoi's persistent state (v0.3) and new-machine previews (v0.5); not written yet |
 | `ops.py` | the operations, returning dataclasses |
@@ -90,6 +90,9 @@ that chezmoi rejects, or that leaves its target managed, is taken back out.
 yet, where a rule fails when chezmoi still lists the entry.
 `prepare_remove(rows)` plans `.chezmoiremove` rules for the same entries; one
 fails unless chezmoi would then delete exactly what was chosen (DEC-53).
+`ignore_rules()` reads the ignore rules in effect, rendered through chezmoi, and
+`prepare_unignore(rules)` plans taking some out: the file must then render to the
+same rules less those, or it is put back.
 
 `read_add(rows)` and `prepare_add(rows, flags)` add unmanaged entries: the
 flags they can all take, then one `chezmoi add` for the selection. They share

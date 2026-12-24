@@ -43,17 +43,20 @@ from cheztui.config import AdoptConfig, Config, SecretsConfig
 from cheztui.edit import Spec, SpecError, apply_spec, sha256, split_lines, unified_diff
 from cheztui.git import Commit, Git, GitError, GitFailed
 from cheztui.runner import Completed, Runner, run_subprocess
-from cheztui.secrets import Masker, calls_secret_function
+from cheztui.secrets import MASK, Masker, calls_secret_function
 from cheztui.special import (
     IGNORE,
     REMOVE,
     SpecialFile,
     editor_argv,
     has_remove_rules,
+    ignore_files,
     remove_rule,
     rule,
+    rule_lines,
     rules_file,
     with_rules,
+    without_lines,
 )
 
 Direction = Literal["you", "src", "both", "run"]
@@ -816,6 +819,79 @@ def special_body(
     return DriftBody(done.text, done.masked)
 
 
+# --- The ignore rules in effect (spec §6 Adopt *Ignore rules*; DEC-45) ---------
+
+
+@dataclass(frozen=True)
+class IgnoreRule:
+    """One pattern of an ignore file, as chezmoi reads it on this machine."""
+
+    file: SpecialFile
+    text: str = field(repr=False)  # unmasked: transient, never shown (DEC-30)
+    shown: str  # masked, on one line
+    nth: int = 0  # among the file's rules that say the same
+
+    @property
+    def key(self) -> Path:
+        """What tells it from any other, in a list keyed by paths: not a real path, and
+        not what it says, which may be a secret."""
+        return self.file.path / f"{_sha256(os.fsencode(self.text))}-{self.nth}"
+
+
+@dataclass(frozen=True)
+class IgnoreFile:
+    file: SpecialFile
+    rules: tuple[IgnoreRule, ...] = ()
+    error: ChezmoiError | None = None  # masked: it doesn't render, or can't be read
+
+
+async def ignore_rules(chezmoi: Chezmoi, secrets: SecretsConfig) -> tuple[IgnoreFile, ...]:
+    """Every ignore file of the source with its rules; one that fails, fails alone."""
+    (_, files), config = await asyncio.gather(special_files(chezmoi), chezmoi.dump_config())
+    masker = Masker(secrets, config.dest_dir)
+
+    async def read(file: SpecialFile) -> IgnoreFile:
+        try:
+            data = await asyncio.to_thread(file.path.read_bytes)
+        except OSError as e:
+            return IgnoreFile(file, error=ChezmoiError(f"can't read {file.relative}: {e.strerror}"))
+        try:
+            return IgnoreFile(file, await _rules_of(chezmoi, masker, file, data))
+        except ChezmoiError as e:
+            return IgnoreFile(file, error=e)
+
+    return tuple([await read(file) for file in ignore_files(files)])
+
+
+def _rules_masking(masker: Masker, file: Path, data: bytes) -> tuple[str, ...]:
+    """Why what a rules file renders to is masked whole: a rendered line can't be
+    mapped back to a password-manager call (spec §5 Secrets)."""
+    if masker.masks_whole(file):
+        return ("always_mask",)
+    return ("secret_template",) if calls_secret_function(_decode(data)) else ()
+
+
+async def _render_rules(chezmoi: Chezmoi, masker: Masker, file: Path, data: bytes) -> str:
+    whole = bool(_rules_masking(masker, file, data))
+    return os.fsdecode(await sanitized(chezmoi.render(data), masker, whole=whole))
+
+
+async def _rules_of(
+    chezmoi: Chezmoi, masker: Masker, file: SpecialFile, data: bytes
+) -> tuple[IgnoreRule, ...]:
+    text = await _render_rules(chezmoi, masker, file.path, data)
+    whole = bool(_rules_masking(masker, file.path, data))
+    # Masking keeps every line ending, so the lines still pair up at `\n`.
+    masked = masker.mask(text, file.path, whole=whole).text.split("\n")
+    seen: dict[str, int] = {}
+    rules = []
+    for i, said in rule_lines(text):
+        nth = seen[said] = seen.get(said, -1) + 1
+        shown = _one_line(_decode(os.fsencode(special.rule_on(masked[i])))) or MASK
+        rules.append(IgnoreRule(file, said, shown, nth))
+    return tuple(rules)
+
+
 # --- An unmanaged file's contents (spec §6 Adopt *Detail*) ---------------------
 
 BODY_LIMIT = 256 * 1024  # bytes; a home directory holds databases and archives too
@@ -872,6 +948,7 @@ Action = Literal[
     "edit-special",  # from here on, not one chezmoi command (spec §5 Special files)
     "ignore",
     "remove",  # a `.chezmoiremove` rule (DEC-46)
+    "unignore",
 ]
 
 # The arguments after the global flags and before the targets (spec §5 Drift
@@ -976,10 +1053,22 @@ class Rules:
 
 
 @dataclass(frozen=True)
+class RulesOut:
+    """Lines to take out of a rules file, if it is still what was previewed."""
+
+    file: Path
+    before: str | None  # the previewed file's sha256
+    lines: tuple[int, ...]  # by index
+    rules: tuple[str, ...] = field(repr=False)  # what they say, unmasked: transient (DEC-30)
+    shown: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class WriteCommand:
     """One chezmoi call: exact argv, run without a shell (spec §5 Preparation and execution).
 
-    Adding rules has no command, so no argv: `rules` says what is written.
+    Changing rules has no command, so no argv: `rules` or `rules_out` says what
+    is written.
     """
 
     action: Action
@@ -988,10 +1077,22 @@ class WriteCommand:
     interactive: bool
     env: tuple[tuple[str, str], ...] = ()
     rules: Rules | None = None
+    rules_out: RulesOut | None = None
+
+    @property
+    def name(self) -> str:
+        """What it acts on, as a result's line names it."""
+        if self.rules_out is None:
+            return targets_text(self.targets)
+        shown = self.rules_out.shown
+        return f"rule {shown[0]}" if len(shown) == 1 else f"{len(shown)} rules"
 
     @property
     def display(self) -> str:
         """What a preview says will run."""
+        if self.rules_out is not None:
+            shown = "  ".join(self.rules_out.shown)
+            return f"take out of {display_target(self.rules_out.file)}: {shown}"
         if self.rules is not None:
             return f"add to {display_target(self.rules.file)}: {'  '.join(self.rules.lines)}"
         return shlex.join(self.argv)
@@ -1014,6 +1115,11 @@ class WriteEntry:
     deletes: bool = False  # applying it deletes the target (DEC-16)
     direction: Direction | None = None
     warnings: tuple[str, ...] = ()  # what else running it, or the next apply, does
+    label: str = ""  # masked; what a rule says, whose `target` is only a key
+
+    @property
+    def name(self) -> str:
+        return self.label or display_target(self.target)
 
 
 _NOTES: dict[Action, str] = {
@@ -1024,6 +1130,8 @@ _NOTES: dict[Action, str] = {
     "remove": "Every machine deletes its copy on its next apply, a directory with everything"
     " in it, ignored files included. The repo holds no copy. Here nothing is deleted until"
     " you apply it, from Drift.",
+    "unignore": "What a rule hid is managed, or listed as unmanaged, again, so the next apply"
+    " may write it. No file changes now.",
 }
 _NO_SOURCE_NOTE = "chezmoi leaves it alone from now on. Nothing is deleted."
 
@@ -1187,6 +1295,7 @@ VERBS: dict[Action, str] = {
     "edit-special": "edited",
     "ignore": "ignored",
     "remove": "set to delete",
+    "unignore": "took out",
 }
 
 
@@ -1194,6 +1303,7 @@ _ACTION_NAMES: dict[Action, str] = {
     "edit-source": "edit",
     "edit-special": "edit",
     "remove": "delete on every machine",
+    "unignore": "un-ignore",
 }
 
 
@@ -1215,13 +1325,14 @@ def outcome_line(
     commit: Commit | None,
     pushed: bool | None,
     state: CommitState | None,
+    name: str = "",
 ) -> str:
     """A command that ran, or would have: committed, no commit, or dry run.
 
     The lines `cheztui edit` and `add` print and the TUI's log line shows,
     from this one function, so the two can't word a commit differently (DEC-35).
     """
-    name = targets_text(targets)
+    name = name or targets_text(targets)
     if dry_run:
         return f"would {action_name(action)} {name} (dry run)"
     if commit is not None:
@@ -1237,7 +1348,7 @@ def failed(result: CommandResult) -> bool:
 def command_line(result: CommandResult) -> str:
     """One command result's line (spec §6 *Result*'s table)."""
     command = result.command
-    name = targets_text(command.targets)
+    name = command.name
     verb = action_name(command.action)
     if result.outcome == "failed":
         return f"✗ {verb} {name} failed: {result.error}"
@@ -1252,6 +1363,7 @@ def command_line(result: CommandResult) -> str:
         commit=result.commit,
         pushed=result.pushed,
         state=result.state,
+        name=name,
     )
 
 
@@ -1278,9 +1390,7 @@ def report(result: WriteResult) -> ResultReport:
         entries.append((command_line(r), diagnostic))
     if not result.results:
         entries.append((f"✗ {result.refused}", None))
-    entries += [
-        (f"not run: {action_name(c.action)} {targets_text(c.targets)}", None) for c in result.unrun
-    ]
+    entries += [(f"not run: {action_name(c.action)} {c.name}", None) for c in result.unrun]
     if not result.results:
         return ResultReport(f"✗ {result.refused}", True, tuple(entries))
     line = "; ".join(command_line(r) for r in result.results)
@@ -1290,7 +1400,7 @@ def report(result: WriteResult) -> ResultReport:
 def left_out_line(entry: WriteEntry) -> str:
     """An excluded entry of an interactive plan, for the session log (spec §6)."""
     name = action_name(entry.action)
-    return f"left out of {name}: {display_target(entry.target)} ({entry.excluded})"
+    return f"left out of {name}: {entry.name} ({entry.excluded})"
 
 
 _T = TypeVar("_T")
@@ -2541,7 +2651,6 @@ class WriteOps:
         leaves its target managed, or still offered to add, takes them all back out.
         So does a remove rule that deletes anything but its target, or not that."""
         file = rules.file
-        failed = CommandResult(command, "failed")
         try:
             old = _rules_file(file)
         except OSError as e:
@@ -2550,20 +2659,38 @@ class WriteOps:
             return _refused(command, f"{file.name} changed after the preview")
         if self.chezmoi.dry_run:
             return CommandResult(command, "dry run")
-        new = with_rules(old or b"", rules.lines)
         try:
             removed = await self._removed() if command.action == "remove" else frozenset()
         except ChezmoiError as e:
             return _refused(command, f"pre-flight failed: {mask(str(e))}")
+
+        async def check() -> _Stopped | None:
+            if command.action == "remove":
+                return await self._not_removed(command.targets, removed)
+            effect = self._still_listed if rules.kinds else self._ineffective
+            return await effect(command.targets)
+
+        new = with_rules(old or b"", rules.lines)
+        return await self._write_rules(command, file, old, new, check, pf, mask)
+
+    async def _write_rules(
+        self,
+        command: WriteCommand,
+        file: Path,
+        old: bytes | None,
+        new: bytes,
+        check: Callable[[], Awaitable[_Stopped | None]],
+        pf: Preflight,
+        mask: Callable[[str], str],
+    ) -> CommandResult:
+        """Write a rules file, check it, then commit; put back as it was when the
+        check says so, or can't tell."""
+        failed = CommandResult(command, "failed")
         try:
             file.write_bytes(new)
-            if command.action == "remove":
-                stopped = await self._not_removed(command.targets, removed)
-            else:
-                check = self._still_listed if rules.kinds else self._ineffective
-                stopped = await check(command.targets)
+            stopped = await check()
         except (ChezmoiError, OSError) as e:
-            stopped = _Stopped("can't add the rule", str(e), str(e))
+            stopped = _Stopped("can't change the rules", str(e), str(e))
         except BaseException:
             _put_back(file, old, new)
             raise
@@ -2574,6 +2701,142 @@ class WriteOps:
             if stopped is not None:
                 return stopped.result(failed, mask)
         return CommandResult(command, "ok", returncode=0)
+
+    async def prepare_unignore(self, rules: Sequence[IgnoreRule]) -> WritePlan:
+        """Take rules out of their files, one write and one commit for each file
+        (spec §5 *Removing a rule*, §6 *Un-ignore*).
+
+        Each is judged by what its file says now, taken out along with those
+        before it: what is left must render to the same rules less that one.
+        """
+        rules = list({r.key: r for r in rules}.values())
+        async with self._lock:
+            pf = await self.preflight()
+            entries = [
+                WriteEntry(r.key, None, "unignore", selected=True, label=r.shown) for r in rules
+            ]
+            plan = WritePlan(pf, tuple(entries), prefix=tuple(self.chezmoi.argv()))
+            if pf.blocked:
+                return plan
+            masker = self.masker(pf)
+            commands = []
+            for file in dict.fromkeys(r.file for r in rules):
+                own = [i for i, r in enumerate(rules) if r.file == file]
+                command = await self._plan_out(file, own, rules, entries, masker, pf)
+                if command is not None:
+                    commands.append(command)
+            return replace(plan, entries=tuple(entries), commands=tuple(commands))
+
+    async def _plan_out(
+        self,
+        file: SpecialFile,
+        own: Sequence[int],
+        rules: Sequence[IgnoreRule],
+        entries: list[WriteEntry],
+        masker: Masker,
+        pf: Preflight,
+    ) -> WriteCommand | None:
+        """The command for one file's rules, `own` being their indexes; it fills in
+        their entries."""
+
+        def leave_out(indexes: Iterable[int], reason: str) -> None:
+            for i in indexes:
+                entries[i] = _left_out(entries[i], reason)
+
+        edit = f"edit {file.relative} in Files instead"
+        try:
+            old = _rules_file(file.path) or b""
+        except OSError as e:
+            leave_out(own, f"can't use {file.relative}: {e.strerror}")
+            return None
+        masking = _rules_masking(masker, file.path, old)
+        try:
+            left = await self._read_rules(masker, file.path, old)
+        except ChezmoiError as e:
+            why = mask_diagnostic(masker, failure_message(e), whole=bool(masking))
+            leave_out(own, f"{file.relative} doesn't render now: {why}")
+            return None
+        literal = rule_lines(os.fsdecode(old))
+        lines: list[int] = []
+        taken: list[int] = []
+        for i in own:
+            text = rules[i].text
+            at = [n for n, said in literal if said == text]
+            if text not in left:
+                reason = "it isn't in effect now"
+            elif left.count(text) > 1 or len(at) > 1:
+                reason = f"{file.relative} has it more than once: {edit}"
+            elif not at:
+                reason = f"a template computes it: {edit}"
+            else:
+                less = [r for r in left if r != text]
+                try:
+                    new = without_lines(old, [*lines, *at])
+                    same = await self._read_rules(masker, file.path, new) == less
+                except ChezmoiError:
+                    same = False
+                if same:
+                    lines += at
+                    taken.append(i)
+                    left = less
+                    continue
+                reason = f"taking its line out doesn't take out that rule alone: {edit}"
+            leave_out([i], reason)
+        if not taken:
+            return None
+        name = _in_tree(file.path, pf.working_tree)
+        diff = unified_diff(_decode(old), _decode(without_lines(old, lines)), name)
+        whole = masker.masks_whole(file.path)
+        diff = masker.mask(diff, file.path, diff=True, whole=whole).text
+        for i in taken:
+            wins = rules[i].text.startswith("!")
+            warnings = ("chezmoi may ignore more without it",) if wins else ()
+            entries[i] = replace(entries[i], diff=diff, masking=masking, warnings=warnings)
+        out = RulesOut(
+            file.path,
+            _digest(old),
+            tuple(lines),
+            tuple(rules[i].text for i in taken),
+            tuple(rules[i].shown for i in taken),
+        )
+        targets = tuple(rules[i].key for i in taken)
+        return WriteCommand("unignore", targets, (), False, rules_out=out)
+
+    async def _read_rules(self, masker: Masker, file: Path, data: bytes) -> list[str]:
+        """The rules `data` would give as that file, in order. Unmasked: transient."""
+        text = await _render_rules(self.chezmoi, masker, file, data)
+        return [rule for _, rule in rule_lines(text)]
+
+    async def _take_out(
+        self, command: WriteCommand, out: RulesOut, pf: Preflight, mask: Callable[[str], str]
+    ) -> CommandResult:
+        """Take the lines out, check that only their rules went, then commit."""
+        file, masker = out.file, self.masker(pf)
+        try:
+            old = _rules_file(file)
+        except OSError as e:
+            return _refused(command, f"can't use {file.name}: {mask(e.strerror or str(e))}")
+        if old is None or _digest(old) != out.before:
+            return _refused(command, f"{file.name} changed after the preview")
+        try:
+            left = await self._read_rules(masker, file, old)
+        except ChezmoiError as e:
+            return _refused(command, f"pre-flight failed: {mask(str(e))}")
+        if any(left.count(rule) != 1 for rule in out.rules):
+            return _refused(command, f"what {file.name} renders to changed after the preview")
+        if self.chezmoi.dry_run:
+            return CommandResult(command, "dry run")
+        less = [rule for rule in left if rule not in out.rules]
+
+        async def check() -> _Stopped | None:
+            if await self._read_rules(masker, file, _contents(file) or b"") != less:
+                return _Stopped("that doesn't take out the rule alone", "", "")
+            stopped = await self._unreadable()
+            what = "chezmoi can't read its source without the rule"
+            return replace(stopped, what=what) if stopped is not None else None
+
+        new = without_lines(old, out.lines)
+        return await self._write_rules(command, file, old, new, check, pf, mask)
 
     async def _ineffective(self, targets: Sequence[Path]) -> _Stopped | None:
         """Why the rules just written don't do their work, or None."""
@@ -2853,6 +3116,12 @@ class WriteOps:
                 return result
             result = await self._collect(result, git, before, mask)
             return _own_state(result, command.rules.file, pf)
+        if command.rules_out is not None:
+            result = await self._take_out(command, command.rules_out, pf, mask)
+            if result.outcome == "refused":
+                return result
+            result = await self._collect(result, git, before, mask)
+            return _own_state(result, command.rules_out.file, pf)
         args = command.argv[len(plan.prefix) :]
         try:
             done = await self.chezmoi.run(*args, check=False, runner=runner, env=env)
@@ -2965,9 +3234,12 @@ def _contents(path: Path) -> bytes | None:
 
 
 def _rules_file(path: Path) -> bytes | None:
-    """`_contents`, but only of a regular file: writing would follow a symlink."""
+    """`_contents`, but only of a regular file: writing would follow a symlink, and
+    reading a pipe would wait for ever."""
     if path.is_symlink():
         raise OSError(errno.ELOOP, "it is a symlink")
+    if unmanaged_kind(path) not in ("file", None):
+        raise OSError(errno.EINVAL, "it isn't a regular file")
     return _contents(path)
 
 
@@ -2976,7 +3248,7 @@ def _digest(data: bytes | None) -> str | None:
 
 
 def _put_back(file: Path, old: bytes | None, new: bytes) -> str:
-    """Take the rules back out, byte for byte, and say what is on disk.
+    """Undo a change of rules, byte for byte, and say what is on disk.
 
     A file someone else has changed since is theirs, and left alone.
     """
@@ -2984,13 +3256,13 @@ def _put_back(file: Path, old: bytes | None, new: bytes) -> str:
         now = _contents(file)
         # A write that failed part-way leaves the start of `new`.
         if now is not None and not new.startswith(now):
-            return f"{file.name} changed meanwhile, so the rule may still be in it, uncommitted"
+            return f"{file.name} changed meanwhile, so it is left as it is now, uncommitted"
         if old is None:
             file.unlink(missing_ok=True)
         elif now != old:
             file.write_bytes(old)
     except OSError as e:
-        return f"taking it back out of {file.name} failed: {e.strerror}"
+        return f"putting {file.name} back failed: {e.strerror}"
     return f"{file.name} is as it was"
 
 
