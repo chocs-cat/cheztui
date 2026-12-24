@@ -705,3 +705,18 @@ templates. Offering the change with a warning, and renaming the source file
 ourselves (which DEC-13 rules out), were the alternatives.
 
 *Where:* `docs/spec.md` §6 (Files, Attributes). Added 2026-12-24 in #96.
+
+## DEC-51: A special file's own uncommitted change doesn't block editing it (2026-12)
+
+An edit that leaves chezmoi unable to read its source is kept, uncommitted
+(DEC-43). When chezmoi auto-commits, that leaves a dirty tree, which blocks
+every write (DEC-8), the edit that would put it right included. So editing a
+special file goes ahead when that file is the only uncommitted change. DEC-8's
+reason doesn't apply here: cheztui commits that one file, so nothing stray is
+swept in. Adding or removing a rule stays blocked, since its preview would show
+the rule and commit the earlier change with it.
+
+Sending the user to fix the file outside cheztui, and undoing their edit, were
+the alternatives.
+
+*Where:* `docs/spec.md` §5 (Special files).

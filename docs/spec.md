@@ -244,20 +244,28 @@ files, so cheztui writes them in the source itself, on the same write path:
 - The source root is what `chezmoi source-path` prints, so `.chezmoiroot` is
   honoured.
 - When chezmoi auto-commits (DEC-23), cheztui commits that one file through
-  `chezmoi git`, and pushes it when `git.autoPush` is on. Otherwise the change
-  waits in the source tree, and the result says so.
+  `chezmoi git`, with the message chezmoi would write
+  (`chezmoi generate git-commit-message`), and pushes it when `git.autoPush`
+  is on. Otherwise the change waits in the source tree, and the result says
+  so.
 - After the write and before the commit, chezmoi must still be able to read
   its source: one bad pattern, or a remove rule that matches a managed entry,
   makes every chezmoi command fail. If it can't, a rule cheztui wrote is taken
   back out, restoring the file's exact bytes; an edit made in the user's
   editor is kept, uncommitted, and the error says why.
-- Editing one is an interactive write (DEC-4). Adding or removing a rule is
-  previewed as a diff of the file. Under `-n` cheztui writes and commits
-  nothing.
+- Editing one is an interactive write (DEC-4), in the editor `chezmoi edit`
+  would open. Adding or removing a rule is previewed as a diff of the file.
+  Under `-n` cheztui writes and commits nothing.
+- An uncommitted change to a special file doesn't block editing that same file
+  when it is the only one in the source tree, so a broken edit can be put
+  right (DEC-51). The commit takes the file as the editor leaves it, the
+  earlier change included. Every other write is still blocked.
 - **Rules.** A rule cheztui adds matches that one path (and, for a directory,
   everything in it), whatever characters the path holds; a path that can't be
   written so is refused. Rules go in the source root's file, which is created
-  if missing. A rule is removed only when exactly one line of its file is that
+  if missing. If chezmoi still manages the path once an ignore rule is in (a
+  `!` rule wins over it, for one), the rule is taken back out and the error
+  says so. A rule is removed only when exactly one line of its file is that
   rule as rendered; one a template computes is refused, pointing at editing
   the file.
 
@@ -448,10 +456,11 @@ anything to any of them (DEC-42).
   drifted rows. A collapsed directory shows that something in it has drifted.
   An entry a remove rule deletes is marked as such.
 - **Special files:** `.chezmoiignore`, `.chezmoiremove`, `.chezmoiexternal.*`,
-  `.chezmoidata`, `.chezmoitemplates/`, `.chezmoiscripts/`, `.chezmoiversion`
-  and the config template are in a `chezmoi` group at the top, found by name
-  under the source root. They can be viewed and edited (§5 *Special files*),
-  nothing else.
+  `.chezmoiexternals/`, `.chezmoidata.*`, `.chezmoidata/`,
+  `.chezmoitemplates/`, `.chezmoiscripts/`, `.chezmoiversion` and the config
+  template are in a `chezmoi` group at the top, found by name under the source
+  root. They can be viewed and edited (§5 *Special files*), nothing else, and
+  that still works when chezmoi can't read its source because one is broken.
 - **Detail:** target and source paths, attributes, size, the last commit
   touching the source file, and the drift detail for a drifted row; the body
   is the diff when drifted, the target state's contents otherwise, masked as
