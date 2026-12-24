@@ -84,6 +84,13 @@ can still read its source, then commits that one file through `chezmoi git`
 the user's editor; it executes like any interactive write.
 `prepare_ignore(rows)` plans ignore rules, previewed as the file's diff; one
 that chezmoi rejects, or that leaves its target managed, is taken back out.
+`prepare_ignore_unmanaged(rows)` does the same for what chezmoi doesn't manage
+yet, where a rule fails when chezmoi still lists the entry.
+
+`read_add(rows)` and `prepare_add(rows, flags)` add unmanaged entries: the
+flags they can all take, then one `chezmoi add` for the selection. They share
+the dry run and the masking with `cheztui add`, and just before any `add` runs,
+`execute` checks again that nothing it names has become managed.
 
 Plans and results hold masked text only: raw chezmoi output stays inside
 the write path. The scripted CLI commands and the Drift view's actions

@@ -192,6 +192,7 @@ empty target list never becomes an unscoped chezmoi call.
 | forget | `forget --force <targets…>` |
 | destroy | `destroy --force <targets…>` |
 | attributes | `chattr -- <modifiers> <targets…>` |
+| add (§6 Adopt) | `add <flags> <targets…>`, with `--recursive=false` when `--follow` is one |
 | interactive edit | `edit --apply <target>` |
 | edit the source only | `edit --apply=false --watch=false <target>` |
 | interactive merge | `merge <targets…>` |
@@ -589,13 +590,16 @@ unmanaged entries, and the ignore rules in effect.
   become managed would overwrite its source. A selection is added together, in
   one commit. The preview shows chezmoi's secret warnings, and warns when a
   file matching `always_mask` would be added unencrypted, one inside a chosen
-  directory or behind a followed symlink included; such a file is masked whole.
+  directory or behind a followed symlink included; such a file is masked whole,
+  and so is an entry chezmoi finds a secret in. It also names what is left out
+  because it is ignored.
 - **Add's flags** start unset, and the picker offers those every chosen entry
   can take. A file takes `template`, `encrypt` and `create`; a directory takes
   them for the files in it, and `exact`; a symlink takes `follow` when it
   points at a regular file, and a file's flags only along with it. `encrypt`
   is offered only when chezmoi has encryption configured, and `exact` only
-  when the directory's parent is managed or is the destination (DEC-52).
+  when the directory's parent is managed or is the destination (DEC-52); a
+  parent that is there only for an external has no source, and doesn't count.
 - **Ignore** follows §5 *Rules*. The entry isn't managed to begin with, so a
   rule has no effect, and is taken back out, when `chezmoi unmanaged` still
   lists the entry or something in it.

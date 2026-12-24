@@ -360,6 +360,10 @@ class Chezmoi:
             found += [Path(name) for name in text.split("\0") if name]
         return found
 
+    async def encrypts(self) -> bool:
+        """Whether chezmoi can encrypt: it has encryption configured, and it works."""
+        return (await self.run("encrypt", os.devnull, check=False)).returncode == 0
+
     async def dump(self, targets: Sequence[str | Path] = ()) -> dict[str, DumpEntry]:
         return parse_dump(await self._text("dump", "--format=json", *map(str, targets)))
 

@@ -33,6 +33,7 @@ READS = frozenset(
         "dump",
         "cat",
         "decrypt",
+        "encrypt",
         "verify",
         "diff",
         "source-path",
