@@ -272,9 +272,9 @@ files, so cheztui writes them in the source itself, on the same write path:
   holds; a path that can't be written so (one with a line break) is refused. An
   ignore rule for a directory also takes everything in it: `dir/**`, which
   unlike `dir` takes an external inside it. A remove rule names the directory
-  alone, which already deletes all of it (DEC-53). Rules go at the end of the source root's
-  file, which is created if missing, or of its `.tmpl` form when only that is
-  there; a symlink is refused. If the file is no longer what was previewed,
+  alone, which already deletes all of it (DEC-53). Rules go at the end of the
+  source root's file, which is created if missing, or of its `.tmpl` form when
+  only that is there; a symlink is refused. If the file is no longer what was previewed,
   nothing is written. Rules added together are written, and taken back out,
   together. If chezmoi still manages the path once an ignore rule is in (a
   `!` rule wins over it, for one), the rule is taken back out and the error
