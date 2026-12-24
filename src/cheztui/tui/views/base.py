@@ -100,6 +100,14 @@ class ListDetail(Container, Generic[Row]):
     def toggle_reveal(self) -> None:
         """`R`: reveal the detail's masked values, or mask them again."""
 
+    def entered(self) -> None:
+        """The view came on screen: put its cursor in sight."""
+        self.call_after_refresh(self.query_one(RowList).scroll_to_highlight)
+        self._render_detail()
+
+    def left(self) -> None:
+        """The view went off screen."""
+
     # The panes.
 
     def compose(self) -> ComposeResult:
@@ -150,18 +158,26 @@ class ListDetail(Container, Generic[Row]):
     def _matches(self, row: Row) -> bool:
         return self.filter.casefold() in self.label(row).casefold()
 
+    def _visible(self) -> tuple[Row, ...]:
+        """The rows on screen: by default those the filter matches."""
+        return tuple(r for r in self.rows or () if self._matches(r))
+
+    def _near(self, row: Row) -> tuple[Path, ...]:
+        """Where the cursor goes, first one shown, when the rows are rebuilt around `row`."""
+        return (self.key(row),)
+
     def _render_rows(self) -> None:
         """Rebuild the list; the current row stays on its target, else at its position."""
         listing = self.query_one(RowList)
         current = self.current()
         position = listing.highlighted or 0
-        self.shown = tuple(r for r in self.rows or () if self._matches(r))
+        near = self._near(current) if current is not None else ()
+        self.shown = self._visible()
         listing.clear_options()
         listing.add_options(Option(self._prompt(r), id=str(self.key(r))) for r in self.shown)
         if self.shown:
             keys = [self.key(r) for r in self.shown]
-            if current is not None and self.key(current) in keys:
-                position = keys.index(self.key(current))
+            position = next((keys.index(k) for k in near if k in keys), position)
             listing.highlighted = min(position, len(self.shown) - 1)
         empty = self.EMPTY if self.rows == () else ""
         self.query_one("#list-message", Static).update(self.message or empty)

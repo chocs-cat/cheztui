@@ -49,6 +49,7 @@ from cheztui.tui.screens import HelpScreen, Palette, SessionLogScreen, help_text
 from cheztui.tui.settings import SettingsScreen, launch_editor
 from cheztui.tui.views.base import Detail, ListDetail, RowList
 from cheztui.tui.views.drift import DriftView
+from cheztui.tui.views.files import FilesView
 from cheztui.tui.widgets.confirm import PreviewModal
 
 THEMES = frozenset(BUILTIN_THEMES)  # the themes `ui.theme` may name (spec §9)
@@ -102,7 +103,7 @@ class CheztuiApp(App[None]):
     #header-left { width: 1fr; }
     #header-right { width: auto; }
     #tabs { height: 1; padding: 0 1; }
-    DriftView { height: 1fr; }
+    DriftView, FilesView { height: 1fr; }
     #panes {
         layout: horizontal;
         height: 1fr;
@@ -156,6 +157,7 @@ class CheztuiApp(App[None]):
         self.repo: ops.RepoState | None = None
         self.reading = False
         self.writing: str | None = None  # PREPARING or RUNNING while a write is under way
+        self._view = "drift"  # the view on screen; the app opens on Drift (DEC-1)
         self._version_ok = False
         self._read_id = 0
         self._write_id = 0
@@ -169,12 +171,20 @@ class CheztuiApp(App[None]):
             yield Static(id="header-right")
         yield Static(id="tabs")
         yield DriftView(id="drift")
+        files = FilesView(id="files")
+        files.display = False
+        yield files
         yield Static(id="log-line")
         yield Static(id="key-bar")
 
     @property
     def view(self) -> ListDetail:
-        return self.query_one(DriftView)
+        return self.query_one(f"#{self._view}", ListDetail)
+
+    @property
+    def views(self) -> tuple[ListDetail, ...]:
+        """Every view, in tab order (spec §4)."""
+        return (self.query_one(DriftView), self.query_one(FilesView))
 
     def on_mount(self) -> None:
         self.update_layout()
@@ -199,7 +209,7 @@ class CheztuiApp(App[None]):
 
     @property
     def narrow(self) -> bool:
-        return self.query_one("#panes").has_class("-narrow")
+        return self.view.query_one("#panes").has_class("-narrow")
 
     def _render_frame(self) -> None:
         self._render_header()
@@ -236,9 +246,11 @@ class CheztuiApp(App[None]):
 
     def _render_tabs(self) -> None:
         """Only views that exist get a tab (DEC-20); the count is the view's rows (spec §4)."""
-        view = self.view
-        label = f" 1 {view.NAME}" + (f" {view.count}" if view.count else "") + " "
-        self.query_one("#tabs", Static).update(Content.styled(label, "reverse"))
+        tabs = []
+        for number, view in enumerate(self.views, 1):
+            label = f" {number} {view.NAME}" + (f" {view.count}" if view.count else "") + " "
+            tabs.append(Content.styled(label, "reverse") if view is self.view else Content(label))
+        self.query_one("#tabs", Static).update(_joined(tabs, " "))
 
     def key_bar_keys(self) -> list[keys.Key]:
         """The view's keys that work now, then the global ones in bar order (spec §4 Key bar)."""
@@ -283,7 +295,17 @@ class CheztuiApp(App[None]):
         self.start_read()
 
     def action_view(self, name: str) -> None:
-        """Switch view; Drift is the only one so far (DEC-20)."""
+        """Switch view; a view that doesn't exist has no binding (DEC-20)."""
+        if name == self._view:
+            return
+        self.view.left()
+        self.view.display = False
+        self._view = name
+        self.view.display = True
+        self.update_layout()
+        self.view.query_one(RowList).focus()
+        self.view.entered()
+        self._render_frame()
 
     def start_read(self, *, quiet: bool = False) -> None:
         """Read chezmoi; a read still running is cancelled by this one.
@@ -300,7 +322,8 @@ class CheztuiApp(App[None]):
         self._refresh_waiting = False
         if not quiet:
             self.set_log_line(READING)
-        self.view.reset_detail()
+        for view in self.views:
+            view.reset_detail()
         self.run_worker(self._read(self._read_id), group="read", exclusive=True)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
@@ -449,6 +472,8 @@ class CheztuiApp(App[None]):
             message = ops.mask_diagnostic(masker, ops.failure_message(error), whole=False)
             stderr = error.stderr if isinstance(error, ChezmoiFailed | GitFailed) else ""
             diagnostic = stderr.rstrip("\n") or message
+            if (message, diagnostic) in failures:
+                return  # one failed call, two views waiting on it
             failures.append((message, diagnostic))
             # Logged as it is shown: a read cancelled before it ends must not
             # drop an error already on screen (spec §5, #31).
@@ -460,20 +485,41 @@ class CheztuiApp(App[None]):
             except ChezmoiError as e:
                 fail(e)
                 self.repo = None
-                self.view.show_message(None)
+                for view in self.views:
+                    view.show_message(None)
                 self._finish(read_id, failures)
                 return
             self._version_ok = True
 
+        # One Drift read, and each `managed` list once, for both views (DEC-6).
+        # Drift waits on nothing only Files reads.
+        chezmoi = ops.sharing(self.chezmoi)
+        drifting = asyncio.ensure_future(ops.sanitized(ops.drift(chezmoi), masker, whole=False))
+
+        def failed_view(view: ListDetail, error: ChezmoiError | GitError) -> None:
+            fail(error)
+            message = ops.mask_diagnostic(masker, ops.failure_message(error), whole=False)
+            view.show_message(f"✗ {message}")
+
         async def read_drift() -> None:
+            view = self.query_one(DriftView)
             try:
-                drift = await ops.sanitized(ops.drift(self.chezmoi), masker, whole=False)
+                drift = await drifting
             except (ChezmoiError, GitError) as e:
-                fail(e)
-                self.view.show_message(f"✗ {failures[-1][0]}")
+                failed_view(view, e)
             else:
-                self.view.show_rows(drift.rows)
+                view.show_rows(drift.rows)
             self._render_frame()
+
+        async def read_files() -> None:
+            view = self.query_one(FilesView)
+            try:
+                entries = await ops.sanitized(ops.files(chezmoi, drifting), masker, whole=False)
+            except (ChezmoiError, GitError) as e:
+                failed_view(view, e)
+            else:
+                view.show_entries(entries)
+            self._render_key_bar()
 
         async def read_repo() -> None:
             try:
@@ -498,7 +544,9 @@ class CheztuiApp(App[None]):
                 fail(e)
 
         watching = self._refresh.watch
-        await asyncio.gather(read_drift(), read_repo(), *([read_watch_set()] if watching else []))
+        await asyncio.gather(
+            read_drift(), read_files(), read_repo(), *([read_watch_set()] if watching else [])
+        )
         if read_id == self._read_id and targets is not None and self.repo is not None:
             self._set_watch(self.repo.source_dir, targets)
         self._finish(read_id, failures)
@@ -528,7 +576,9 @@ class CheztuiApp(App[None]):
         self.writing = PREPARING
         self.set_log_line(PREPARING)
         self._render_key_bar()
-        self.run_worker(self._write(prepare, self._write_id), group="write", exclusive=True)
+        self.run_worker(
+            self._write(prepare, self.view, self._write_id), group="write", exclusive=True
+        )
 
     def _cancel_write(self) -> None:
         """`esc` while preparing: nothing has written yet (spec §5)."""
@@ -544,7 +594,9 @@ class CheztuiApp(App[None]):
         # A write that never executed leaves a refresh that waited on it to run (spec §5).
         self._run_waiting()
 
-    async def _write(self, prepare: Callable[[], Awaitable[ops.WritePlan]], write_id: int) -> None:
+    async def _write(
+        self, prepare: Callable[[], Awaitable[ops.WritePlan]], view: ListDetail, write_id: int
+    ) -> None:
         # Diagnostics that can't be assigned to a target: line level, no never_mask (DEC-30).
         masker = Masker(self.settings.secrets, Path("/"))
         try:
@@ -597,7 +649,7 @@ class CheztuiApp(App[None]):
             self.record(text, diagnostic)
         self.set_log_line(shown.line, error=shown.failed, mark=False)
         # After every execution: the selection goes and the view refreshes (DEC-35).
-        self.view.clear_selection()
+        view.clear_selection()
         self._end_write()
         self.start_read(quiet=True)
 

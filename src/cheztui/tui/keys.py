@@ -29,6 +29,7 @@ class Key:
 
 GLOBAL: tuple[Key, ...] = (
     Key("1", "Drift view", (("1", "view('drift')"),)),
+    Key("2", "Files view", (("2", "view('files')"),)),
     Key("j/k ↑/↓", "Move", (("j,down", "move(1)"), ("k,up", "move(-1)"))),
     Key(
         "J/K PgUp/PgDn",

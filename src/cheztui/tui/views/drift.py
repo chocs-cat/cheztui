@@ -391,6 +391,10 @@ class DriftView(ListDetail[DriftRow]):
         self.rendered = not self.rendered
         self._render_detail()
 
+    def left(self) -> None:
+        if self.revealing:  # moving away re-masks (spec §5 Secrets)
+            self.toggle_reveal()
+
     @property
     def can_reveal(self) -> bool:
         """The body on screen had something masked, or is revealed (spec §6 Reveal)."""

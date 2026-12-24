@@ -13,8 +13,9 @@ chezmoi made. A `--json` CLI covers the same ground for scripts and coding
 agents, including `cheztui edit` for safe scripted edits to managed files.
 
 **Status:** v0.1 is the Drift view and the agent CLI (`status`, `verify`,
-`edit`, `add`). The other views in [docs/spec.md](docs/spec.md) arrive with
-the later [milestones](https://github.com/chocs-cat/cheztui/milestones).
+`edit`, `add`); v0.2 is adding the Files view (and `cheztui files`) and Adopt.
+The other views in [docs/spec.md](docs/spec.md) arrive with the later
+[milestones](https://github.com/chocs-cat/cheztui/milestones).
 
 ## Install
 
@@ -46,7 +47,7 @@ works the same way.
 ## Usage
 
 ```sh
-cheztui                   # the TUI, on the Drift view (? for its keys)
+cheztui                   # the TUI, on the Drift view (? for the keys)
 cheztui status            # what drifted, which side changed, and the fix
 cheztui status --json     # the same rows as JSON, for scripts and agents
 cheztui files             # everything chezmoi manages, with kind, tags and drift
@@ -93,6 +94,11 @@ The view refreshes on its own when the source dir or a managed file changes,
 writes refresh once. `g` refreshes by hand, and `refresh.watch = false` in
 `~/.config/cheztui/config.toml`, or on the settings screen (`,`), turns
 watching off. Filter, selection, the session log and settings are in help.
+
+`2` switches to the Files view and `1` back. It lists everything chezmoi
+manages as a tree: `→` and `←` open and close a directory, drifted files carry
+their direction and tags, a closed directory says when something inside has
+drifted, and `/` finds a file even in a closed directory.
 
 ### Scripted edits
 

@@ -28,6 +28,12 @@ TEMPLATE_SOURCE = '{{ "tmpl" | upper }}\n{{ "more" | upper }}\n'
 VERSION = "chezmoi version v2.60.0, commit 0123456789abcdef, built at 2025-01-01T00:00:00Z"
 
 
+def _of_type(managed: str, dump: str, kind: str) -> str:
+    """`managed --include` for one type, from the recorded `managed` and `dump`."""
+    types = {name: entry["type"] for name, entry in json.loads(dump).items()}
+    return json.dumps({k: v for k, v in json.loads(managed).items() if types.get(k) == kind})
+
+
 @dataclass
 class FakeChezmoi(FakeWrite):
     version: str | None = VERSION  # None: the binary is missing
@@ -79,6 +85,9 @@ class FakeChezmoi(FakeWrite):
                 "-scripts": load("managed-no-scripts.json"),
                 "encrypted": "{}",
                 "externals": "{}",
+                "dirs": _of_type(load("managed.json"), load("dump.json"), "dir"),
+                "symlinks": _of_type(load("managed.json"), load("dump.json"), "symlink"),
+                "scripts": _of_type(load("managed.json"), load("dump.json"), "script"),
             },
             dump=load("dump.json"),
             state=load("state-dump.json"),
