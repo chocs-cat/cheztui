@@ -637,15 +637,15 @@ passed through to every chezmoi call, as given. They go before the command
 `--json` shapes are a contract: before 1.0, fields are only added, never
 renamed (DEC-19).
 
-- `status --json`: `{"rows": [{"target", "source", "direction",
-  "default_fix", "columns", "tags"}]}`. `target` is absolute; `source` is
-  the absolute source path, or `null` when the entry has no source of its own:
-  the source no longer has it (§6 Drift), it is an external or part of one, or
-  it is a directory that only holds externals (DEC-47); `direction` is `you`,
-  `src`, `both` or `run`; `default_fix` is `apply`, `re-add` or `merge`; `columns` is chezmoi's two
-  status characters (`"MM"`, `" R"`); `tags` is a list from `tmpl`, `enc`,
-  `exec`, `link`, `ext`, `dir`, in that order. Rows are in the Drift view's
-  sort order. Exit 0 whether or not anything drifted.
+- `status --json`: `{"rows": [{"target", "source", "direction", "default_fix",
+  "columns", "tags"}]}`. `target` is absolute; `source` is the absolute source
+  path, or `null` when the entry has no source of its own: the source no
+  longer has it (§6 Drift), it is an external or part of one, or it is a
+  directory that only holds externals (DEC-47); `direction` is `you`, `src`,
+  `both` or `run`; `default_fix` is `apply`, `re-add` or `merge`; `columns` is
+  chezmoi's two status characters (`"MM"`, `" R"`); `tags` is a list from
+  `tmpl`, `enc`, `exec`, `link`, `ext`, `dir`, in that order. Rows are in the
+  Drift view's sort order. Exit 0 whether or not anything drifted.
 - `verify --json`: `{"verified": bool, "failing": [target, …]}`, where
   `failing` is every status row whose second column is set, scripts
   included, as absolute targets in the Drift view's sort order. Exit 0 when
