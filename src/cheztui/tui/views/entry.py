@@ -21,7 +21,7 @@ from textual.content import Content
 
 from cheztui import ops
 from cheztui.chezmoi import ChezmoiConfig, ChezmoiError, ChezmoiFailed
-from cheztui.ops import DriftBody, DriftRow, FileEntry, UnmanagedEntry
+from cheztui.ops import DriftBody, DriftRow, FileEntry, IgnoreRule, UnmanagedEntry
 from cheztui.secrets import Masker
 from cheztui.special import SpecialFile
 from cheztui.tui.keys import Key
@@ -88,7 +88,7 @@ CURRENT: dict[str, ops.Action] = {"edit": "edit", "merge": "merge", "edit_source
 WRITES = frozenset({*TARGETS, *CURRENT, "fix"})
 
 # What a row's body is read for.
-Item = DriftRow | FileEntry | SpecialFile | UnmanagedEntry
+Item = DriftRow | FileEntry | SpecialFile | UnmanagedEntry | IgnoreRule
 
 # The pane's body: a target, its contents (not the diff), revealed.
 BodyKey = tuple[Path, bool, bool]
@@ -136,6 +136,8 @@ class EntryView(ListDetail[Row], Generic[Row]):
     ) -> DriftBody:
         """The body, masked unless `reveal`; errors propagate unmasked."""
         settings = self.cheztui.settings
+        if isinstance(item, IgnoreRule):
+            item = item.file  # what it was read from
         if isinstance(item, SpecialFile):
             return ops.special_body(settings.secrets, item, dest_dir, reveal=reveal)
         if isinstance(item, UnmanagedEntry):

@@ -13,15 +13,16 @@ from cheztui import ops
 from cheztui.chezmoi import ChezmoiError
 from cheztui.config import AdoptConfig, Config, SecretsConfig, UiConfig
 from cheztui.ops import AddChoice, AddFlag, Preflight, UnmanagedEntry, WriteEntry, WritePlan
+from cheztui.runner import Completed
 from cheztui.secrets import MASK
 from cheztui.tui.app import CheztuiApp
 from cheztui.tui.views.adopt import AdoptView
 from cheztui.tui.views.base import RowList
 from cheztui.tui.views.drift import DriftView
-from cheztui.tui.widgets.picker import FlagPicker
+from cheztui.tui.widgets.picker import AttributePicker, FlagPicker
 from tests.conftest import Scratch, requires_chezmoi
 from tests.fake_chezmoi import FakeChezmoi
-from tests.fake_write import H, S
+from tests.fake_write import H, S, subcommand
 from tests.test_tui import TOKEN, make_app, text
 from tests.test_tui_actions import live_app, log_line, logged, settled, until, until_modal, writes
 from tests.test_tui_confirm import snapshot_root  # noqa: F401 (a fixture)
@@ -365,7 +366,7 @@ async def test_leaving_the_picker_or_the_preview_adds_nothing(tmp_path, root):  
 
 
 @requires_chezmoi
-async def test_live_add_then_ignore(scratch: Scratch, monkeypatch):
+async def test_live_add_then_ignore_and_un_ignore(scratch: Scratch, monkeypatch):
     monkeypatch.setenv("HOME", str(scratch.home))
     app = live_app(scratch)
     config = scratch.home / ".config"
@@ -398,10 +399,258 @@ async def test_live_add_then_ignore(scratch: Scratch, monkeypatch):
         await pilot.press("enter")
         await settled(pilot)
         assert log_line(app).startswith("ignored ")
-        assert names(app) == [".config", "app", "b"]
+        assert lines(app) == [
+            "▾ .config",
+            "  ▾ app",
+            "      b",
+            "▾ ignore rules",
+            "    .config/noise  .chezmoiignore",
+        ]
         assert (scratch.source / ".chezmoiignore").read_text() == ".config/noise\n"
         assert (config / "noise").exists()
         assert scratch.git("status", "--porcelain").stdout == ""
+
+        await pilot.press(*"jjjjj", "u")
+        modal = await until_modal(pilot)
+        assert "-.config/noise" in str(modal.query_one("#preview-diff").render())
+        await pilot.press("enter")
+        await settled(pilot)
+        assert log_line(app).startswith("took out rule .config/noise → ")
+        assert names(app)[:4] == [".config", "app", "b", "noise"]
+        assert lines(app)[4:] == ["▾ ignore rules"]
+        assert scratch.git("status", "--porcelain").stdout == ""
+
+
+@requires_chezmoi
+async def test_live_delete_on_every_machine_then_apply(scratch: Scratch, monkeypatch):
+    monkeypatch.setenv("HOME", str(scratch.home))
+    app = live_app(scratch)
+    file = scratch.home / ".config" / "lib" / "old"
+    file.parent.mkdir(parents=True)
+    file.write_text("x\n")
+    async with app.run_test() as pilot:
+        app.settings = Config(app.settings.path, adopt=AdoptConfig(roots=("~/.config/lib",)))
+        app.apply_settings()
+        await open_adopt(pilot, "lib")
+        await pilot.press("X")
+        modal = await until_modal(pilot)
+        assert "Every machine deletes its copy" in str(modal.query_one("#preview-notes").render())
+        await pilot.press("enter")
+        await settled(pilot)
+        assert log_line(app).startswith("set to delete ~/.config/lib → ")
+        assert file.exists()
+        assert names(app) == []
+        await pilot.press("1")
+        drift = app.query_one(DriftView)
+        (row,) = [r for r in drift.rows or () if r.target == file.parent]
+        assert (row.columns, row.default_fix) == (" D", "apply")
+        shown = [r.target for r in drift.shown]
+        await pilot.press(*["k"] * len(shown), *["j"] * shown.index(file.parent), "enter")
+        await until_modal(pilot)
+        await pilot.press("enter")
+        await settled(pilot)
+        assert not file.parent.exists()
+
+
+@requires_chezmoi
+async def test_live_from_adopting_to_destroying(scratch: Scratch, monkeypatch):
+    """Adopt a file, change its attributes, edit it, ignore it, and destroy another:
+    each reports its commit and leaves the source tree clean."""
+    monkeypatch.setenv("HOME", str(scratch.home))
+    editor = scratch.root / "editor"
+    editor.write_text('#!/bin/sh\necho edited >> "$1"\n')
+    editor.chmod(0o755)
+    monkeypatch.setenv("VISUAL", str(editor))
+    app = live_app(scratch)
+    target = scratch.home / ".config" / "tool.conf"
+    target.write_text("mine\n")
+
+    async def done(line: str) -> None:
+        await settled(pilot)
+        sha = scratch.git("rev-parse", "HEAD").stdout[:7]
+        assert log_line(app).startswith(f'{line} → {sha} "'), log_line(app)
+        assert sha not in commits
+        commits.append(sha)
+        assert scratch.git("status", "--porcelain").stdout == ""
+
+    async def confirm() -> None:
+        await until_modal(pilot)
+        await pilot.press("enter")
+
+    commits: list[str] = []
+    async with app.run_test() as pilot:
+        await open_adopt(pilot)
+        await pilot.press("right")
+        await settled(pilot)
+        await go_to(pilot, "tool.conf")
+        await pilot.press("a")
+        await until_flags(pilot)
+        await pilot.press("enter")
+        await confirm()
+        await done("added ~/.config/tool.conf")
+
+        await pilot.press("2")
+        listing = files(app)
+        listing.expanded.add(target.parent)
+        listing._render_rows()
+
+        async def on(path: Path) -> None:
+            shown = [n.target for n in listing.shown]
+            await pilot.press(*["k"] * len(shown), *["j"] * shown.index(path))
+
+        await on(target)
+        await pilot.press("c")
+        await until(pilot, lambda: isinstance(app.screen, AttributePicker))
+        await pilot.press("space", "enter")
+        await confirm()
+        await done("changed attributes of ~/.config/tool.conf")
+        assert (scratch.source / "dot_config" / "private_tool.conf").exists()
+
+        await on(target)
+        await pilot.press("e")
+        await done("edited ~/.config/tool.conf")
+        assert target.read_text() == "mine\nedited\n"
+
+        await on(target)
+        await pilot.press("i")
+        await confirm()
+        await done("ignored ~/.config/tool.conf")
+        assert target.exists()
+
+        other = scratch.home / ".mine"
+        await on(other)
+        await pilot.press("X")
+        await until_modal(pilot)
+        await pilot.press(*"destroy", "enter")
+        await done("destroyed ~/.mine")
+        assert not other.exists()
+    assert len(commits) == 5
+
+
+RULES = f"*.log\ntoken = {TOKEN}\n!keep.log # a note\n"
+
+
+def with_rules(at: Path) -> FakeChezmoi:
+    fake = with_unmanaged(at, upstream=set())
+    (at / "source" / "sub").mkdir(parents=True)
+    (at / "source" / ".chezmoiignore").write_text(RULES)
+    (at / "source" / "sub" / ".chezmoiignore").write_text("deep\n")
+    return fake
+
+
+RULE_LINES = [
+    "▾ ignore rules",
+    "    *.log  .chezmoiignore",
+    "    token = ********  .chezmoiignore",
+    "    !keep.log  .chezmoiignore",
+    "    deep  sub/.chezmoiignore",
+]
+
+
+async def test_the_rules_are_a_section_of_their_own(tmp_path, root):  # noqa: F811
+    fake = with_rules(root)
+    app = make_app(fake, tmp_path)
+    async with app.run_test() as pilot:
+        await open_adopt(pilot)
+        assert lines(app) == TREE + RULE_LINES
+        assert "Un-ignore" not in key_bar(app)
+        await pilot.press(*["j"] * (len(TREE) + 1))
+        await settled(pilot)
+        assert "u Un-ignore" in key_bar(app)
+        assert not {"Add", "Ignore"} & set(key_bar(app).split())
+        await pilot.press("X", "a", "i")  # not this section's keys
+        assert app.writing is None
+
+        # The detail is the file, masked again on moving to another rule of it.
+        assert "!keep.log # a note" in text(app, "#adopt #detail-body")
+        assert TOKEN not in text(app, "#adopt #detail-body")
+        await pilot.press("R")
+        await settled(pilot)
+        assert TOKEN in text(app, "#adopt #detail-body")
+        await pilot.press("j")
+        await settled(pilot)
+        assert TOKEN not in text(app, "#adopt #detail-body")
+
+        # Selected in both sections: each key takes its own.
+        await pilot.press("space")
+        await go_to(pilot, "link")
+        await pilot.press("space", "u")
+        modal = await until_modal(pilot)
+        assert [e.name for e in modal.plan.entries] == ["token = ********"]
+        await pilot.press("escape")
+        await settled(pilot)
+        await pilot.press("X")
+        modal = await until_modal(pilot)
+        assert [e.target.name for e in modal.plan.entries] == ["link"]
+        await pilot.press("escape")
+        await settled(pilot)
+        assert len(adopt(app).selected) == 2
+        await pilot.press("g")  # which keeps the selection, and rules where they are
+        await settled(pilot)
+        assert len(adopt(app).selected) == 2
+        assert writes(fake) == []
+
+        await pilot.press("slash", *"deep", "enter")
+        assert lines(app) == [RULE_LINES[0], RULE_LINES[-1]]
+
+
+async def test_either_section_can_fail(tmp_path, root):  # noqa: F811
+    fake = with_rules(root)
+    app = make_app(fake, tmp_path)
+
+    def broken(argv, env):
+        nonlocal count
+        if subcommand(argv) != ("execute-template",):
+            return None
+        count += 1
+        ok = count != 1  # the first file alone
+        return Completed(argv, 0, b"deep\n", b"") if ok else Completed(argv, 1, b"", stderr)
+
+    count, stderr = 0, f"chezmoi: token = {TOKEN}\n".encode()
+    fake.reply(broken)
+    async with app.run_test() as pilot:
+        await open_adopt(pilot)
+        assert lines(app)[: len(TREE)] == TREE
+        first, second = lines(app)[len(TREE) + 1 :]
+        assert first.strip().startswith(".chezmoiignore  ✗ ")
+        assert second == RULE_LINES[-1]
+        assert TOKEN not in first + repr(app.session_log)
+
+        fake.fail("unmanaged", b"chezmoi: no\n")
+        await pilot.press("g")
+        await settled(pilot)
+        assert lines(app) == [RULE_LINES[0], "    deep  .chezmoiignore", RULE_LINES[-1]]
+        assert text(app, "#adopt #list-message").endswith("chezmoi: no")
+        fake.replies.pop(0)
+        fake.fail("source-path", b"chezmoi: nor this\n")
+        await pilot.press("g")
+        await settled(pilot)
+        # Both need it: said, and logged, once.
+        assert text(app, "#adopt #list-message").count("nor this") == 1
+        assert (lines(app), adopt(app).rows) == ([], None)
+
+
+async def test_rules_alone_say_that_nothing_is_unmanaged(tmp_path, root):  # noqa: F811
+    fake = with_rules(root)
+    fake.unmanaged.clear()
+    app = make_app(fake, tmp_path)
+    async with app.run_test() as pilot:
+        await open_adopt(pilot)
+        assert lines(app) == RULE_LINES
+        assert text(app, "#adopt #list-message") == AdoptView.EMPTY
+
+
+def test_snapshot_ignore_rules(snap_compare, snapshot_root):  # noqa: F811
+    fake = with_rules(snapshot_root)
+    config = Config(snapshot_root / "config.toml", ui=UiConfig())
+    app = CheztuiApp(config, fake.chezmoi(), git_runner=fake.git_runner)
+
+    async def on_a_rule(pilot: Pilot) -> None:
+        await open_adopt(pilot)
+        await pilot.press(*["j"] * (len(TREE) + 2))
+        await settled(pilot)
+
+    assert snap_compare(app, terminal_size=(120, 32), run_before=on_a_rule)
 
 
 def test_snapshot_adopt(snap_compare, snapshot_root):  # noqa: F811

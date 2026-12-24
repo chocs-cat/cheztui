@@ -81,7 +81,7 @@ failing, or, for `edit` and `add`, git failing in chezmoi's source repo.
 `unmanaged` looks under `adopt.roots` in `~/.config/cheztui/config.toml`
 (`~/.config`, `~/.local/bin` and `~/.ssh` by default; one that doesn't exist is
 skipped). A directory with nothing managed in it is one line, and ignored files
-aren't listed.
+aren't listed, nor is what is inside a directory a `.chezmoiremove` rule deletes.
 
 ### The TUI
 
@@ -147,6 +147,21 @@ and `exact` isn't offered for a directory holding a pipe or a socket: either
 would leave chezmoi stuck. `i` ignores the entry instead. The view scans only while it
 is showing; `g` scans again.
 
+`X`, in help and the palette, is for something no machine should keep: it adds a
+rule to `.chezmoiremove`, and every machine deletes its copy on its next apply, a
+directory with everything in it. Nothing is deleted yet: here the entry moves to
+Drift, where applying it deletes it, and apply all leaves it unticked. chezmoi's
+own source is never taken. To change your mind, take the rule out of
+`.chezmoiremove` with `e` in the Files view.
+
+Under the tree are the ignore rules in effect on this machine, each with the
+`.chezmoiignore` it comes from. `u` takes one out, or every selected one, after a
+preview; what it hid is then managed, or listed as unmanaged, again. A rule that
+a template computes, that is there twice, or whose line keeps a template from
+joining two others is left out: edit the file instead. For the same reason, neither
+`i` nor `X` adds to a file whose template ends in an action that trims what
+follows it, such as `{{ end -}}`.
+
 ### Scripted edits
 
 `edit` takes one managed regular file and a JSON ops spec (a file, or `--ops -`
@@ -161,7 +176,7 @@ for the ops reference, refusals and JSON contract.
 when needed. It previews the addition and refuses managed paths or directories
 containing managed entries, so adoption cannot overwrite an existing source. It
 also refuses a path reached through a symlinked directory, which chezmoi can't
-add.
+add, and one a `.chezmoiremove` rule deletes, or inside a directory one deletes.
 
 ## Agent skill
 
