@@ -117,12 +117,14 @@ it. Apply all stays in Drift.
 Three more keys are Files' own, also in help and the palette. `c` changes how
 chezmoi treats an entry, or every selected one: a picker shows what each is now
 (private, readonly, executable, empty, template, encrypted, create or exact;
-for a script, when it runs), and a preview follows. Only the source changes,
-and the preview warns when the next apply would delete files, or when removing
-encryption puts contents in the repo in clear text. `X` destroys an entry: it
-deletes it from your home directory, the source and chezmoi's state, once you
-type `destroy`. Other machines keep their copy. A directory holding anything
-chezmoi doesn't manage is refused, naming what is in the way.
+for a script, when it runs), and a preview follows. `exact` isn't offered while
+the directory holds a pipe or a socket, which would leave chezmoi stuck. Only
+the source changes, and the preview warns when the next apply would delete
+files, or when removing encryption puts contents in the repo in clear text. `X`
+destroys an entry: it deletes it from your home directory, the source and
+chezmoi's state, once you type `destroy`. Other machines keep their copy. A
+directory holding anything chezmoi doesn't manage is refused, naming what is in
+the way.
 
 `i` ignores an entry, or every selected one: it adds a rule to `.chezmoiignore`
 after a preview, and chezmoi leaves the entry alone from then on. Your file and
