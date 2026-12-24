@@ -70,6 +70,8 @@ milestones `v0.1` to `v0.5` from `docs/spec.md` §12. Keep it current:
   `gh pr merge --admin`).
 - Keep README.md, CONTRIBUTING.md, `skills/cheztui/SKILL.md`, the TUI's help
   text and `docs/spec.md` in step with any behaviour change, in the same PR.
+  To write, check or update README.md, use repokit's readme skill
+  (`repokit:readme`).
 - Put behaviour in `ops.py`; the CLI and the TUI both call it.
 - Every chezmoi call goes through `chezmoi.py`, and every write through the
   one write path (DEC-8, DEC-13).
