@@ -167,7 +167,11 @@ for display. It prefers chezmoi's machine-readable output (`--format=json`,
 `--path-style=all`) and parses text only where chezmoi has no JSON (`status`,
 `doctor`).
 
-*Where:* `docs/spec.md` §1 (Non-goals), §10.
+Changed 2026-12: cheztui also lists, reads and writes chezmoi's special files
+(`.chezmoiignore`, `.chezmoiremove` and the rest) itself, because chezmoi has
+no command that edits them (DEC-43).
+
+*Where:* `docs/spec.md` §1 (Non-goals), §5 (Special files), §10.
 
 ## DEC-14: Drift direction from status plus the last-written hash (2026-10)
 
@@ -234,6 +238,10 @@ chezmoi last wrote it", `chezmoi forget` asks before every removal, and with
 apply and forget run with `--force`, for the dry run and for the real run. Because of that, `A` (apply all) lists every drift row
 but ticks only `src→` and `run` rows; `you→` and `both` rows start unticked,
 marked as overwriting the user's change, and the user ticks them on purpose.
+
+Changed 2026-12: rows whose apply deletes the target (status's second column
+is `D`) start unticked too, marked as deleting it, because a remove rule or an
+exact directory deletes files the repo has no copy of.
 
 *Where:* `docs/spec.md` §5 (Write flow), §6 (Drift).
 
@@ -585,3 +593,60 @@ contract, but it read "couldn't look" as "refused". The message is git's exit
 code and last stderr line, masked whole (DEC-30), or `git not found`.
 
 *Where:* `docs/spec.md` §7, §8 (Command); `skills/cheztui/SKILL.md`.
+
+## DEC-42: Files is the hub for every managed file; Drift stays home (2026-12)
+
+The Files view takes every action on a managed entry, Drift's included
+(apply, re-add, merge, edit, forget), as well as its own (attributes, destroy,
+ignore). Before, a drifted file was only marked there and fixed in Drift. The
+app still opens on Drift (DEC-1): opening on Files was the alternative, and
+what drifted is still the first question. Both views share one set of
+eligibility rules and one write path, so the same key does the same thing.
+
+*Where:* `docs/spec.md` §6 (Files).
+
+## DEC-43: cheztui edits chezmoi's special files itself, and commits them (2026-12)
+
+`chezmoi edit` refuses `.chezmoiignore` ("not in destination directory"), so
+nothing in chezmoi edits it and the other special files, or commits the
+change. cheztui writes them and, when chezmoi auto-commits, commits that one
+file and pushes it under auto-push, as chezmoi does for any other edit.
+Leaving the commit to the user would block every later write on a dirty tree
+(DEC-8); showing the files without editing them would leave out ignoring a
+file.
+
+A bad pattern in one of them makes every chezmoi command fail, so chezmoi must
+read its source again before the commit. A rule cheztui wrote is taken back
+out if it can't; the user's own edit is kept, uncommitted.
+
+*Where:* `docs/spec.md` §5 (Special files).
+
+## DEC-44: Destroy refuses a directory holding unmanaged files (2026-12)
+
+`chezmoi destroy` on a directory deletes everything in it, and neither its dry
+run nor its output mentions the files chezmoi doesn't manage (observed with
+chezmoi 2.71). The repo has no copy of those, so cheztui refuses and names
+them. Listing them and asking for the directory's name, and never destroying
+directories, were the alternatives.
+
+*Where:* `docs/spec.md` §5 (Destroy).
+
+## DEC-45: Adopt lists ignore rules, not ignored files (2026-12)
+
+The first draft listed `chezmoi ignored` entries with the rule that matched.
+`chezmoi ignored` leaves out most ignored files in the home directory: in a
+scratch setup it listed the source's `README.md` but not a home file the same
+rules ignored. Finding them would mean matching the patterns in cheztui, which
+could disagree with chezmoi. The rules, as rendered on this machine, are exact
+and are what un-ignoring removes.
+
+*Where:* `docs/spec.md` §6 (Adopt).
+
+## DEC-46: A remove rule deletes nothing until it is applied (2026-12)
+
+Adopt's `X` (DEC-22) only writes the `.chezmoiremove` rule. The target then
+shows as drift that apply deletes, which gives a second look at a file the
+repo has no copy of. Writing the rule and deleting the local copy under one
+confirmation was the alternative.
+
+*Where:* `docs/spec.md` §6 (Adopt, Drift).
