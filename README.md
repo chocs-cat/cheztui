@@ -106,7 +106,7 @@ apply, re-add or merge and is left out, and a row inside a closed directory is
 never acted on. `o`, in help and the palette, edits the source without applying
 it. Apply all stays in Drift.
 
-Two more keys are Files' own, also in help and the palette. `c` changes how
+Three more keys are Files' own, also in help and the palette. `c` changes how
 chezmoi treats an entry, or every selected one: a picker shows what each is now
 (private, readonly, executable, empty, template, encrypted, create or exact;
 for a script, when it runs), and a preview follows. Only the source changes,
@@ -115,6 +115,18 @@ encryption puts contents in the repo in clear text. `X` destroys an entry: it
 deletes it from your home directory, the source and chezmoi's state, once you
 type `destroy`. Other machines keep their copy. A directory holding anything
 chezmoi doesn't manage is refused, naming what is in the way.
+
+`i` ignores an entry, or every selected one: it adds a rule to `.chezmoiignore`
+after a preview, and chezmoi leaves the entry alone from then on. Your file and
+its source both stay. A rule that chezmoi rejects or that has no effect is
+taken back out.
+
+chezmoi's own files (`.chezmoiignore`, `.chezmoiexternal.*`, `.chezmoidata`,
+`.chezmoitemplates` and the rest) are in a `chezmoi` group at the top of the
+tree. `e` opens one in your editor; when you close it, cheztui checks that
+chezmoi can still read its source, then commits that file, and pushes it, if
+chezmoi is set to. An edit that breaks chezmoi is kept but not committed, and
+the group stays usable so you can put it right.
 
 ### Scripted edits
 

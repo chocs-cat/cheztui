@@ -190,9 +190,9 @@ Exit 2 and 3 print their message on stderr and nothing on stdout.
 Forgetting, renaming or removing a managed file, and changing its attributes,
 aren't in cheztui's CLI yet: use chezmoi's own commands (`chezmoi forget`,
 `chezmoi destroy`, `chezmoi chattr`; for a rename, `chezmoi forget` the old
-path and `cheztui add` the new one). A user at the keyboard can forget, destroy
-and change attributes, with a preview, in the TUI's Files view (`cheztui`, then
-`2`). chezmoi may commit and push the whole
+path and `cheztui add` the new one). A user at the keyboard can forget, destroy,
+ignore and change attributes, with a preview, and edit chezmoi's special files,
+in the TUI's Files view (`cheztui`, then `2`). chezmoi may commit and push the whole
 source tree at once, so first check the tree is clean, and stop on stray files
 as above:
 

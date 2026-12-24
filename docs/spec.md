@@ -468,8 +468,11 @@ anything to any of them (DEC-42).
   `.chezmoiexternals/`, `.chezmoidata.*`, `.chezmoidata/`,
   `.chezmoitemplates/`, `.chezmoiscripts/`, `.chezmoiversion` and the config
   template are in a `chezmoi` group at the top, found by name under the source
-  root. They can be viewed and edited (§5 *Special files*), nothing else, and
-  that still works when chezmoi can't read its source because one is broken.
+  root (with none, there is no group). They can be viewed, masked like any
+  other body with the globs matching the file's own path, and edited with `e`
+  (§5 *Special files*), nothing else: they can't be selected. That still works
+  when chezmoi can't read its source because one is broken: the group stays,
+  with the error under it.
 - **Detail:** target and source paths, attributes, size, the last commit
   touching the source file, and the drift detail for a drifted row; the body
   is the diff when drifted, the target state's contents otherwise, masked as
@@ -507,8 +510,11 @@ anything to any of them (DEC-42).
     says when that apply would delete files (`exact` on a directory, `empty`
     removed from an empty file), and that removing `encrypted` puts the
     contents in the repo in clear text.
-- **Ignore** (`i`) adds a rule to `.chezmoiignore`. chezmoi then leaves the
-  target alone; the target and its source both stay, and the preview says so.
+- **Ignore** (`i`) adds a rule to `.chezmoiignore` (§5 *Rules*) for each entry
+  it takes. chezmoi then leaves the target alone; the target and its source
+  both stay, and the preview says so. A directory goes with everything in it,
+  which the preview names. It takes any managed entry, externals and scripts
+  included, but one whose name holds a line break.
 
 ### 3 · Scripts
 

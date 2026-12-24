@@ -23,6 +23,7 @@ from cheztui import ops
 from cheztui.chezmoi import ChezmoiConfig, ChezmoiError, ChezmoiFailed
 from cheztui.ops import DriftBody, DriftRow, FileEntry
 from cheztui.secrets import Masker
+from cheztui.special import SpecialFile
 from cheztui.tui.keys import Key
 from cheztui.tui.views.base import ListDetail, RowList
 from cheztui.tui.widgets.diff import diff_content
@@ -78,8 +79,9 @@ TARGETS: dict[str, ops.Action] = {
     "apply": "apply",
     "re_add": "re-add",
     "forget": "forget",
-    "attributes": "chattr",  # Files only, as is destroy
+    "attributes": "chattr",  # Files only, as are destroy and ignore
     "destroy": "destroy",
+    "ignore": "ignore",
     "merge_selection": "merge",
 }
 CURRENT: dict[str, ops.Action] = {"edit": "edit", "merge": "merge", "edit_source": "edit-source"}
@@ -109,7 +111,7 @@ class EntryView(ListDetail[Row], Generic[Row]):
 
     # --- What a view says about a row's body ---------------------------------------
 
-    def item(self, row: Row) -> DriftRow | FileEntry | None:
+    def item(self, row: Row) -> DriftRow | FileEntry | SpecialFile | None:
         """What the row's body is read for, or None when there is nothing to read."""
         raise NotImplementedError
 
@@ -120,6 +122,28 @@ class EntryView(ListDetail[Row], Generic[Row]):
     def no_body(self, row: Row) -> str | None:
         """The line shown in place of a body that doesn't exist."""
         return None
+
+    async def read_body(
+        self,
+        item: DriftRow | FileEntry | SpecialFile,
+        dest_dir: Path,
+        *,
+        contents: bool,
+        reveal: bool,
+    ) -> DriftBody:
+        """The body, masked unless `reveal`; errors propagate unmasked."""
+        settings = self.cheztui.settings
+        if isinstance(item, SpecialFile):
+            return ops.special_body(settings.secrets, item, dest_dir, reveal=reveal)
+        return await ops.drift_body(
+            self.cheztui.chezmoi,
+            settings.secrets,
+            item,
+            dest_dir,
+            context=settings.ui.diff_context,
+            rendered=contents,
+            reveal=reveal,
+        )
 
     async def read_more(self, row: Row, config: ChezmoiConfig) -> None:
         """Whatever else the head shows, read along with the body."""
@@ -232,15 +256,7 @@ class EntryView(ListDetail[Row], Generic[Row]):
                 body = DriftBody(missing, False)
             else:
                 body = await ops.sanitized(
-                    ops.drift_body(
-                        app.chezmoi,
-                        app.settings.secrets,
-                        item,
-                        config.dest_dir,
-                        context=app.settings.ui.diff_context,
-                        rendered=contents,
-                        reveal=reveal,
-                    ),
+                    self.read_body(item, config.dest_dir, contents=contents, reveal=reveal),
                     masker,
                     whole=False,
                 )
@@ -278,11 +294,13 @@ class EntryView(ListDetail[Row], Generic[Row]):
 
     def _chosen(self) -> list[ops.ActionRow]:
         """What an action over the selection takes, as `ops` knows it."""
-        return [item for row in self.targets() if (item := self.item(row)) is not None]
+        items = (self.item(row) for row in self.targets())
+        return [item for item in items if isinstance(item, DriftRow | FileEntry)]
 
     def _current_item(self) -> ops.ActionRow | None:
         row = self.current()
-        return self.item(row) if row is not None else None
+        item = self.item(row) if row is not None else None
+        return item if isinstance(item, DriftRow | FileEntry) else None
 
     def can_write(self, action: str) -> bool:
         """A key works when `ops.eligibility` admits a row it would take, and no

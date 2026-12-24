@@ -49,7 +49,7 @@ from cheztui.tui.screens import HelpScreen, Palette, SessionLogScreen, help_text
 from cheztui.tui.settings import SettingsScreen, launch_editor
 from cheztui.tui.views.base import Detail, ListDetail, RowList
 from cheztui.tui.views.drift import DriftView
-from cheztui.tui.views.files import FilesView
+from cheztui.tui.views.files import FilesView, Node, group
 from cheztui.tui.widgets.confirm import PreviewModal
 from cheztui.tui.widgets.picker import AttributePicker
 
@@ -127,7 +127,7 @@ class CheztuiApp(App[None]):
     #detail { background: $background; }
     #list-message { padding: 0 1; height: auto; display: none; }
     .-no-rows RowList { display: none; }
-    .-no-rows #list-message { display: block; }
+    .-no-rows #list-message, .-partial #list-message { display: block; }
     #filter { display: none; }
     #log-line { height: 1; padding: 0 1; }
     #key-bar { height: 1; padding: 0 1; }
@@ -528,15 +528,30 @@ class CheztuiApp(App[None]):
 
         async def read_files() -> None:
             view = self.query_one(FilesView)
-            try:
-                entries = await ops.sanitized(ops.files(chezmoi, drifting), masker, whole=False)
-            except (ChezmoiError, GitError) as e:
-                failed_view(view, e)
-            else:
-                if self.closing:
-                    return
-                view.show_entries(entries)
+            (entries, message), special = await asyncio.gather(list_entries(), find_special())
+            if self.closing:
+                return
+            view.show_entries(entries, special, message)
             self._render_key_bar()
+
+        async def list_entries() -> tuple[tuple[ops.FileEntry, ...], str | None]:
+            """What chezmoi manages, or nothing and the line that says why."""
+            try:
+                read = ops.files(chezmoi, drifting)
+                return await ops.sanitized(read, masker, whole=False), None
+            except (ChezmoiError, GitError) as e:
+                fail(e)
+                text = ops.mask_diagnostic(masker, ops.failure_message(e), whole=False)
+                return (), f"✗ {text}"
+
+        async def find_special() -> tuple[Node, ...]:
+            # On its own: it works when chezmoi can't read its source (spec §6 Files).
+            try:
+                found = await ops.sanitized(ops.special_files(self.chezmoi), masker, whole=False)
+            except ChezmoiError as e:
+                fail(e)
+                return ()
+            return group(*found)
 
         async def read_repo() -> None:
             try:

@@ -373,7 +373,10 @@ class Chezmoi:
 
     async def source_path(self) -> Path:
         """The source root, `.chezmoiroot` honoured; it works with a broken source."""
-        return Path((await self._text("source-path")).removesuffix("\n"))
+        path = (await self._text("source-path")).removesuffix("\n")
+        if not path:
+            raise ChezmoiUnavailable("chezmoi source-path printed nothing")
+        return Path(path)
 
     async def git(self, *args: str, env: Mapping[str, str] | None = None) -> Completed:
         """Run git in the working tree through chezmoi, whatever it exits with.

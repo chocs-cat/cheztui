@@ -2,7 +2,8 @@
 
 The list is the tree flattened to what is on screen: a directory's children
 show only while it is expanded, or while the filter finds something in it,
-with the directories above each match. The selection and the expanded
+with the directories above each match. chezmoi's own special files are a group
+at the top, which only viewing and `e` take. The selection and the expanded
 directories are sets of targets that outlive filtering and refreshes; only a
 row on screen that the filter matches is acted on (DEC-48).
 """
@@ -19,6 +20,7 @@ from cheztui import ops
 from cheztui.chezmoi import ChezmoiConfig
 from cheztui.git import GitError
 from cheztui.ops import DIRECTION_LABELS, FileEntry, display_target
+from cheztui.special import SpecialFile
 from cheztui.tui import keys
 from cheztui.tui.keys import Key
 from cheztui.tui.views.base import RowList
@@ -72,13 +74,23 @@ DESTROY = Key(
     palette=True,
 )
 
+IGNORE = Key(
+    "i",
+    "Ignore: chezmoi leaves it alone from now on; nothing is deleted",
+    (("i", "ignore"),),
+    palette=True,
+)
+
+GROUP = "chezmoi"  # the special files' group
+
 # The kinds `chezmoi cat` prints.
 _HAS_CONTENTS = frozenset({"file", "symlink", "script"})
 
 
 @dataclass(frozen=True)
 class Node:
-    """A line of the tree: a managed entry, or a directory above one that isn't."""
+    """A line of the tree: a managed entry, a directory above one that isn't, a
+    special file, or the special files' group, whose target is the source root."""
 
     target: Path
     depth: int
@@ -86,6 +98,8 @@ class Node:
     parents: tuple[Path, ...]  # the directories above it, outermost first
     is_dir: bool
     drifted_below: bool = False
+    special: SpecialFile | None = None
+    label: str = ""  # what the list shows; empty: the target's name
 
 
 def tree(entries: Sequence[FileEntry]) -> tuple[Node, ...]:
@@ -118,6 +132,17 @@ def tree(entries: Sequence[FileEntry]) -> tuple[Node, ...]:
     return tuple(nodes)
 
 
+def group(root: Path, files: Sequence[SpecialFile]) -> tuple[Node, ...]:
+    """The special files under their group, or nothing when there are none."""
+    if not files:
+        return ()
+    top = Node(root, 0, None, (), is_dir=True, label=GROUP)
+    return (
+        top,
+        *(Node(f.path, 1, None, (root,), False, special=f, label=f.relative) for f in files),
+    )
+
+
 class FilesView(EntryView[Node]):
     NAME = "Files"
     EMPTY = "nothing is managed"
@@ -135,6 +160,7 @@ class FilesView(EntryView[Node]):
         FORGET,
         ATTRIBUTES,
         DESTROY,
+        IGNORE,
         EDIT_SOURCE,
     )
     BINDINGS = keys.bindings(KEYS)
@@ -151,14 +177,24 @@ class FilesView(EntryView[Node]):
     def count(self) -> int | None:
         return None  # nothing here needs attention that Drift doesn't count (spec §4)
 
-    def show_entries(self, entries: Sequence[FileEntry]) -> None:
-        self.show_rows(tree(entries))
+    def show_entries(
+        self,
+        entries: Sequence[FileEntry],
+        special: tuple[Node, ...] = (),
+        message: str | None = None,
+    ) -> None:
+        """The special files' group, then the tree. With `message`, chezmoi couldn't
+        list its entries: the group stays usable, to put a broken file right."""
+        if message is not None and not special:
+            self.show_message(message)
+        else:
+            self.show_rows((*special, *tree(entries)), message)
 
     def key(self, row: Node) -> Path:
         return row.target
 
     def label(self, row: Node) -> str:
-        return display_target(row.target)
+        return row.label or display_target(row.target)
 
     def _open(self, row: Node) -> bool:
         """Whether its children are on screen."""
@@ -168,7 +204,9 @@ class FilesView(EntryView[Node]):
         """Indent, the directory's marker and the name; then the direction and tags
         of a drifted entry, a remove rule's mark, or a closed directory's drift."""
         marker = ("▾ " if self._open(row) else "▸ ") if row.is_dir else "  "
-        parts: list[Content | str] = ["  " * row.depth, marker, row.target.name]
+        parts: list[Content | str] = ["  " * row.depth, marker, row.label or row.target.name]
+        if row.label and row.is_dir:
+            parts += ["  ", Content.styled("its own files", "$text-muted")]
         entry = row.entry
         if entry is not None and entry.row is not None:
             direction = entry.row.direction
@@ -187,8 +225,8 @@ class FilesView(EntryView[Node]):
 
     # --- The detail (spec §6 Files Detail) ------------------------------------------
 
-    def item(self, row: Node) -> FileEntry | None:
-        return row.entry
+    def item(self, row: Node) -> FileEntry | SpecialFile | None:
+        return row.entry or row.special
 
     def shows_contents(self, row: Node) -> bool:
         return self.rendered or row.entry is None or row.entry.row is None
@@ -202,6 +240,11 @@ class FilesView(EntryView[Node]):
 
     def head(self, row: Node) -> Content:
         entry = row.entry
+        if row.special is not None:
+            return self._special_head(row.special)
+        if row.label:
+            text = "the files chezmoi reads its own rules, data and templates from"
+            return Content(f"{display_target(row.target)}  {text}")
         if entry is None:
             return Content(f"{self.label(row)}  a directory chezmoi doesn't manage itself")
         drift = entry.row
@@ -221,6 +264,17 @@ class FilesView(EntryView[Node]):
         if drift is not None:
             overwrites = " (overwrites your change)" if drift.fix_overwrites else ""
             lines.append(f"fix         {drift.default_fix}{overwrites}")
+        return self._with_reveal(lines)
+
+    def _special_head(self, file: SpecialFile) -> Content:
+        lines = [f"{display_target(file.path)}  one of chezmoi's own files"]
+        size = ops.target_size(file.path)
+        if size is not None:
+            lines.append(f"size        {size} byte{'' if size == 1 else 's'}")
+        lines.append(f"commit      {self.commits.get(file.path, READING)}")
+        return self._with_reveal(lines)
+
+    def _with_reveal(self, lines: Sequence[str]) -> Content:
         parts: list[Content | str] = ["\n".join(lines)]
         if self._revealed is not None:
             parts += ["  ", Content.styled("revealed", "$warning")]
@@ -228,6 +282,8 @@ class FilesView(EntryView[Node]):
 
     async def read_more(self, row: Node, config: ChezmoiConfig) -> None:
         source = row.entry.source if row.entry is not None else None
+        if row.special is not None:
+            source = row.special.path
         if source is None or source in self.commits:
             return
         try:
@@ -331,6 +387,30 @@ class FilesView(EntryView[Node]):
 
     def action_destroy(self) -> None:
         self._prepare("destroy")
+
+    def action_ignore(self) -> None:
+        """`i`: a rule in `.chezmoiignore` for each entry (spec §6 *Ignore*)."""
+        if self.can_write("ignore"):
+            rows = [item for item in self._chosen() if isinstance(item, FileEntry)]
+            self.cheztui.start_write(lambda: self.cheztui.writes.prepare_ignore(rows))
+
+    def _special(self) -> SpecialFile | None:
+        row = self.current()
+        return row.special if row is not None else None
+
+    def can_write(self, action: str) -> bool:
+        special = self._special()
+        if action == "edit" and special is not None:
+            return self.cheztui.writing is None and ops.special_eligibility(special) is None
+        return super().can_write(action)
+
+    def action_edit(self) -> None:
+        """`e`, on a special file too: cheztui edits those itself (DEC-43)."""
+        special = self._special()
+        if special is None:
+            super().action_edit()
+        elif self.can_write("edit"):
+            self.cheztui.start_write(lambda: self.cheztui.writes.prepare_special(special))
 
     def action_expand(self) -> None:
         row = self.current()
