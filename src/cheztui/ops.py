@@ -1059,7 +1059,6 @@ class RulesOut:
     file: Path
     before: str | None  # the previewed file's sha256
     lines: tuple[int, ...]  # by index
-    rules: tuple[str, ...] = field(repr=False)  # what they say, unmasked: transient (DEC-30)
     shown: tuple[str, ...]
 
 
@@ -2802,7 +2801,6 @@ class WriteOps:
             file.path,
             _digest(old),
             tuple(lines),
-            tuple(rules[i].text for i in taken),
             tuple(rules[i].shown for i in taken),
         )
         targets = tuple(rules[i].key for i in taken)
@@ -2828,11 +2826,13 @@ class WriteOps:
             left = await self._read_rules(masker, file, old)
         except ChezmoiError as e:
             return _refused(command, f"pre-flight failed: {mask(str(e))}")
-        if any(left.count(rule) != 1 for rule in out.rules):
+        said = dict(rule_lines(os.fsdecode(old)))  # the previewed bytes, so its lines
+        gone = {said[i] for i in out.lines}
+        if any(left.count(rule) != 1 for rule in gone):
             return _refused(command, f"what {file.name} renders to changed after the preview")
         if self.chezmoi.dry_run:
             return CommandResult(command, "dry run")
-        less = [rule for rule in left if rule not in out.rules]
+        less = [rule for rule in left if rule not in gone]
 
         async def check() -> _Stopped | None:
             if await self._read_rules(masker, file, _contents(file) or b"") != less:
