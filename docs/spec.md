@@ -416,14 +416,16 @@ would run.
   | `run` | apply (runs the script) |
   | `src→` | apply |
   | target deleted (first column `D`) | apply (restores it; `x` forgets it instead) |
-  | `you→`, a template | merge (`chezmoi re-add` skips templates) |
   | `you→` or `both`, a directory, a symlink, or no target-state entry | apply, warning that it overwrites your change (`chezmoi merge` needs a file on both sides) |
+  | `you→`, a template | merge (`chezmoi re-add` skips templates) |
   | `you→` | re-add |
   | `both` | merge |
 
 - **Row tags:** `tmpl`, `enc`, `exec`, `link`, `ext`, `dir`, always in that
-  order, from `chezmoi managed --include=…` and the types and permissions in
-  `chezmoi dump`; never from source filename prefixes (DEC-13, DEC-15).
+  order, from `chezmoi managed`'s `--include` and `--exclude` lists and the
+  types and permissions in `chezmoi dump`; never from source filename prefixes
+  (DEC-13, DEC-15). `tmpl` is on every template, a script, a symlink or a
+  `modify_` file included.
 - **Sort:** `both` first, then `you→`, `src→`, `run`; within each, by absolute
   target path in code-point order.
 - **Keys:** `enter` default fix · `a` apply · `r` re-add · `m` merge · `M`

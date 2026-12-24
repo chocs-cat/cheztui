@@ -3,10 +3,10 @@
 `FakeChezmoi` extends the write path's `FakeWrite`, so one fake answers
 chezmoi and git with one call log. It adds the reads: `--version`, `status`,
 `managed` with and without each `--include`, with the watch set's
-`--exclude=scripts` and with `--exclude=externals`, `dump`, `state dump`, `cat`,
-`diff`, the write previews' dry runs and a source's `execute-template` from
-a canned state, and git's branch and ahead/behind. `drifted()` replays the
-recorded fixtures in `tests/fixtures/chezmoi/`, so it can't drift from what
+`--exclude=scripts` and with `--exclude=externals` or `--exclude=templates`,
+`dump`, `state dump`, `cat`, `diff`, the write previews' dry runs and a
+source's `execute-template` from a canned state, and git's branch and ahead/behind.
+`drifted()` replays the recorded fixtures in `tests/fixtures/chezmoi/`, so it can't drift from what
 real chezmoi prints; given a root, it puts them there and creates the
 home's files, so `ops.eligibility` sees what chezmoi left.
 Failures use `FakeWrite.fail`, and `FakeWrite.hold` makes a call wait on an
@@ -121,8 +121,10 @@ class FakeChezmoi(FakeWrite):
                 )
                 if "--exclude=scripts" in args:
                     include = "-scripts"
-                if "--exclude=externals" in args:
-                    out = self.managed.get("-externals") or self._sourced()
+                if "--exclude=templates" in args:
+                    out = self._all_but("templates")
+                elif "--exclude=externals" in args:
+                    out = self.managed.get("-externals") or self._all_but("externals")
                 else:
                     out = self.managed.get(include, "{}")
             case ("unmanaged", *args):
@@ -154,11 +156,11 @@ class FakeChezmoi(FakeWrite):
             found |= {path} if inside else {e for e in self.unmanaged if e.is_relative_to(path)}
         return found - self.ignored
 
-    def _sourced(self) -> str:
-        """`managed --exclude=externals`, unless a test gave it: all but the externals."""
+    def _all_but(self, include: str) -> str:
+        """`managed --exclude=<type>`: all but what `--include` for the type lists."""
         listed = json.loads(self.managed.get(None, "{}"))
-        external = json.loads(self.managed.get("externals", "{}"))
-        return json.dumps({k: v for k, v in listed.items() if k not in external})
+        left_out = json.loads(self.managed.get(include, "{}"))
+        return json.dumps({k: v for k, v in listed.items() if k not in left_out})
 
     def git_default(self, call: tuple[str, ...]) -> Completed:
         match call[3:]:

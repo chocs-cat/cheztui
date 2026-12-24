@@ -221,12 +221,14 @@ deleted by accident should come back on `enter`. Forget stays on `x`.
 
 ## DEC-15: Row tags come from chezmoi, not from source filenames (2026-10)
 
-`chezmoi managed --format=json` gives paths only. cheztui gets `tmpl`, `enc`
-and `ext` from `chezmoi managed --include=templates|encrypted|externals`, and
-`dir`, `link` and `exec` from the `type` and `perm` fields of
-`chezmoi dump --format=json`. Decoding prefixes such as `encrypted_` or
-`executable_` would parse the source state format, which DEC-13 rules out. The
-one filename check left is `cheztui edit`'s `.tmpl` test on the source path.
+`chezmoi managed --format=json` gives paths only. cheztui gets `enc` and `ext`
+from `chezmoi managed --include=encrypted|externals`, `tmpl` from what
+`--exclude=templates` leaves out (`--include=templates` misses template
+scripts, symlinks and `modify_` files, #98), and `dir`, `link` and `exec` from
+the `type` and `perm` fields of `chezmoi dump --format=json`. Decoding prefixes
+such as `encrypted_` or `executable_` would parse the source state format,
+which DEC-13 rules out. The one filename check left is `cheztui edit`'s `.tmpl`
+test on the source path.
 
 *Where:* `docs/spec.md` §6 (Drift), §10.
 

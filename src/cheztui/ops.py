@@ -162,10 +162,10 @@ def _default_fix(
     """The first line of spec §6's default-fix table that matches, and whether it overwrites."""
     if direction in ("run", "src") or row.first == "D":
         return "apply", False
-    if direction == "you" and "tmpl" in tags:
-        return "merge", False
     if kind in ("dir", "symlink", None):
         return "apply", True
+    if direction == "you" and "tmpl" in tags:
+        return "merge", False
     return ("re-add" if direction == "you" else "merge"), False
 
 
@@ -176,7 +176,7 @@ def _tags(
     encrypted: Mapping[str, ManagedEntry],
     externals: Mapping[str, ManagedEntry],
 ) -> tuple[str, ...]:
-    """Row tags from `managed --include` and `dump`, never from source names (DEC-15)."""
+    """Row tags from the `managed` lists and `dump`, never from source names (DEC-15)."""
     tags = set()
     if relative is not None:
         tags |= {
@@ -220,10 +220,10 @@ def build_drift(
 ) -> Drift:
     """Turn chezmoi's reads into Drift rows (spec §6 Drift).
 
-    `managed`, its `--include` lists, `sourced` (`managed --exclude=externals`)
-    and `dump` are keyed by the relative target, `status` and `entry_state` by
-    the absolute one; `managed` joins them. `raw` holds `chezmoi cat`'s bytes
-    for the rows `needs_cat` names.
+    `managed`, the lists of its templates, encrypted and externals, `sourced`
+    (`managed --exclude=externals`) and `dump` are keyed by the relative
+    target, `status` and `entry_state` by the absolute one; `managed` joins
+    them. `raw` holds `chezmoi cat`'s bytes for the rows `needs_cat` names.
     """
     raw = raw or {}
     by_absolute = {m.absolute: m for m in managed.values()}
@@ -262,7 +262,7 @@ async def _managed_lists(chezmoi: Chezmoi) -> tuple[_Listed, _Listed, _Listed, _
     the encrypted, the externals, and everything but the externals (DEC-47)."""
     return await asyncio.gather(
         chezmoi.managed(),
-        chezmoi.managed(["templates"]),
+        chezmoi.templates(),
         chezmoi.managed(["encrypted"]),
         chezmoi.managed(["externals"]),
         chezmoi.managed(exclude=["externals"]),
@@ -275,6 +275,7 @@ async def drift(chezmoi: Chezmoi) -> Drift:
     if not status:
         return Drift()
     targets = [row.target for row in status]
+    chezmoi = sharing(chezmoi)
     (managed, templates, encrypted, externals, sourced), dump, entry_state = await asyncio.gather(
         _managed_lists(chezmoi), chezmoi.dump(targets), chezmoi.entry_state()
     )
@@ -1555,11 +1556,12 @@ class WriteOps:
             entry = next((e for e in managed.values() if e.absolute == target), None)
             if entry is None:
                 return Refusal(f"{name} isn't managed by chezmoi; use cheztui add to add it")
-            files, templates, encrypted, externals = await asyncio.gather(
+            files, encrypted, externals, templates = await asyncio.gather(
                 *(
                     sanitized(self.chezmoi.managed([kind], [target]), None, whole=True)
-                    for kind in ("files", "templates", "encrypted", "externals")
-                )
+                    for kind in ("files", "encrypted", "externals")
+                ),
+                sanitized(self.chezmoi.templates([target]), None, whole=True),
             )
             if any(e.absolute == target for e in externals.values()):
                 return Refusal(f"{name} is an external; edit its .chezmoiexternal entry instead")
@@ -2331,9 +2333,8 @@ class WriteOps:
         """The plan's entries and the rows it takes.
 
         A template script is left out: whatever `chattr` changes on one, it
-        also drops the `.tmpl` (DEC-50). chezmoi doesn't list scripts among
-        its templates, so it is found by that: unsetting `exact`, which no
-        script has, changes its name.
+        also drops the `.tmpl` (DEC-50). It is found by that: unsetting
+        `exact`, which no script has, changes its name.
         """
         entries = [_attribute_entry(row) for row in rows]
         scripts = [
@@ -2445,7 +2446,7 @@ class WriteOps:
             sanitized(self.chezmoi.managed(), None, whole=True),
             sanitized(self.chezmoi.managed(exclude=["externals"]), None, whole=True),
             sanitized(self.chezmoi.managed(["externals"]), None, whole=True),
-            sanitized(self.chezmoi.managed(["templates"]), None, whole=True),
+            sanitized(self.chezmoi.templates(), None, whole=True),
             sanitized(self.chezmoi.managed(["encrypted"]), None, whole=True),
         )
         external = {m.absolute for m in externals.values()}
