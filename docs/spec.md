@@ -593,7 +593,10 @@ unmanaged entries, and the ignore rules in effect.
   file matching `always_mask` would be added unencrypted, one inside a chosen
   directory or behind a followed symlink included; such a file is masked whole,
   and so is an entry chezmoi finds a secret in. It also names what is left out
-  because it is ignored.
+  because it is ignored. An entry reached through a symlink below the
+  destination is left out, naming the symlink: `chezmoi add` would add the
+  symlink as a file and then fail to put the entry under it, leaving the source
+  tree dirty.
 - **Add's flags** start unset, and the picker offers those every chosen entry
   can take. A file takes `template`, `encrypt` and `create`; a directory takes
   them for the files in it, and `exact`; a symlink takes `follow` when it
@@ -601,6 +604,9 @@ unmanaged entries, and the ignore rules in effect.
   is offered only when chezmoi has encryption configured, and `exact` only
   when the directory's parent is managed or is the destination (DEC-52); a
   parent that is there only for an external has no source, and doesn't count.
+  Nor is `exact` offered when the directory holds, at any depth, a pipe, a
+  socket or a device chezmoi doesn't ignore: every later `chezmoi status` and
+  `apply` would fail on it. Both are checked again just before the command.
 - **Ignore** follows §5 *Rules*. The entry isn't managed to begin with, so a
   rule has no effect, and is taken back out, when `chezmoi unmanaged` still
   lists the entry or something in it.
@@ -879,7 +885,8 @@ one path, a file or a directory added recursively.
 
 - A path chezmoi already manages is refused, pointing at `cheztui edit`
   (DEC-19), and so is a directory holding a managed entry, since `chezmoi add`
-  would overwrite that entry's source (DEC-31).
+  would overwrite that entry's source (DEC-31). So is a path reached through a
+  symlink below the destination (§6 Adopt, *Add*).
 - The diff is the output of `chezmoi add --dry-run --verbose`. A failed dry
   run (a path that doesn't exist, or isn't under the destination) and an empty
   one (an ignored path) are refusals.
