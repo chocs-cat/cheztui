@@ -268,18 +268,24 @@ files, so cheztui writes them in the source itself, on the same write path:
   when it is the only one in the source tree, so a broken edit can be put
   right (DEC-51). The commit takes the file as the editor leaves it, the
   earlier change included. Every other write is still blocked.
-- **Rules.** A rule cheztui adds matches that one path (and, for a directory,
-  everything in it: `dir/**`, which unlike `dir` takes an external inside it),
-  whatever characters the path holds; a path that can't be written so (one
-  with a line break) is refused. Rules go at the end of the source root's
+- **Rules.** A rule cheztui adds matches that one path, whatever characters it
+  holds; a path that can't be written so (one with a line break) is refused. An
+  ignore rule for a directory also takes everything in it: `dir/**`, which
+  unlike `dir` takes an external inside it. A remove rule names the directory
+  alone, which already deletes all of it (DEC-53). Rules go at the end of the source root's
   file, which is created if missing, or of its `.tmpl` form when only that is
   there; a symlink is refused. If the file is no longer what was previewed,
   nothing is written. Rules added together are written, and taken back out,
   together. If chezmoi still manages the path once an ignore rule is in (a
   `!` rule wins over it, for one), the rule is taken back out and the error
-  says so. A rule is removed only when exactly one line of its file is that
-  rule as rendered; one a template computes is refused, pointing at editing
-  the file.
+  says so. So is a remove rule when `chezmoi managed --include=remove` doesn't
+  list its target: an ignore rule or a `!` rule wins over it.
+- **Removing a rule.** A rule is removed only when exactly one line of its file
+  is that rule as rendered; one a template computes is refused, pointing at
+  editing the file. The file must then render to the same rules less that one,
+  and chezmoi must still read its source; otherwise the file's exact bytes are
+  put back. Rules removed together from one file are one write and one commit;
+  each file has its own.
 
 **Interactive dry runs** (DEC-29). `-n` never launches an editor or merge
 tool: chezmoi's `edit --apply --dry-run` still edits the source. The result
@@ -574,10 +580,16 @@ unmanaged entries, and the ignore rules in effect.
   chezmoi lists a wholly unmanaged directory as one entry; expanding it lists
   its children from disk, less those chezmoi says are ignored (`chezmoi
   unmanaged <children…>` leaves them out). A symlink is one entry, never
-  expanded.
+  expanded. What is inside a directory a remove rule deletes isn't listed,
+  though chezmoi lists it: adding it would make every chezmoi command fail
+  (DEC-53).
 - **Ignore rules** (DEC-45): each pattern of every `.chezmoiignore` in the
   source, as rendered on this machine, with the file it comes from. cheztui
   doesn't match patterns itself, so it doesn't list what each rule hides.
+  Patterns are shown as chezmoi reads them, without comments, those starting
+  with `!` included, and masked like the file's body. A file is rendered with
+  `chezmoi execute-template`, where `.chezmoi.sourceFile` isn't the file's own
+  path. One that doesn't render shows its error in its place.
 - **Detail:** size, mode and a file's contents, read from disk and masked by
   the line-level rules and `always_mask`, whose globs match its real path too.
   Only a regular file is read, and one
@@ -613,9 +625,15 @@ unmanaged entries, and the ignore rules in effect.
   rule has no effect, and is taken back out, when `chezmoi unmanaged` still
   lists the entry or something in it.
 - **Delete on every machine** (DEC-46) writes only the rule. The preview shows
-  it and says that every machine deletes its copy on its next apply, and that
-  the repo holds none. Here the target becomes a drift row, deleted when it is
-  applied.
+  it and says that every machine deletes its copy on its next apply, a directory
+  with everything in it, ignored files included, and that the repo holds none.
+  Here the target becomes a drift row, deleted when it is applied. A pipe, a
+  socket or a device is left out, since `chezmoi status` would fail on it, and
+  so is an entry reached through a symlink below the destination. As for add,
+  what is chosen is checked again just before the write.
+- **Un-ignore** follows §5 *Removing a rule*. No target changes. The preview
+  says that what the rule hid is managed or listed as unmanaged again, so the
+  next apply may write it, and, for a `!` rule, that chezmoi may ignore more.
 - **Reads** run when the view is first shown, and with each refresh while it
   is showing, so a slow scan never delays the other views. After a refresh it
   missed, or a cancelled read, showing the view reads again. A failed read
@@ -745,7 +763,8 @@ renamed (DEC-19).
   paths given, else `adopt.roots`; a given path that doesn't exist or is
   outside the destination is a usage error, a missing root is skipped. A
   wholly unmanaged directory is one entry, and nothing in it is listed again
-  when paths overlap. A managed or ignored path lists nothing.
+  when paths overlap. A managed or ignored path lists nothing, and neither does
+  one inside a directory a remove rule deletes (DEC-53).
 
 Both exit 0 whatever they list, and without `--json` print one line per entry.
 
@@ -888,7 +907,8 @@ one path, a file or a directory added recursively.
 - A path chezmoi already manages is refused, pointing at `cheztui edit`
   (DEC-19), and so is a directory holding a managed entry, since `chezmoi add`
   would overwrite that entry's source (DEC-31). So is a path reached through a
-  symlink below the destination (§6 Adopt, *Add*).
+  symlink below the destination (§6 Adopt, *Add*), or one that a remove rule
+  deletes or that is inside a directory one deletes (DEC-53).
 - The diff is the output of `chezmoi add --dry-run --verbose`. A failed dry
   run (a path that doesn't exist, or isn't under the destination) and an empty
   one (an ignored path) are refusals.
