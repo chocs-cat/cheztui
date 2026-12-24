@@ -349,7 +349,9 @@ unless the CLI is given `--reveal`.
 
 - **Whole.** A body is masked whole when its target is encrypted, matches
   `always_mask`, or is a template whose source calls a password-manager
-  function: a rendered line can't be mapped back to the call.
+  function: a rendered line can't be mapped back to the call. A source with a
+  `chezmoi:modify-template` line counts as a template here, though chezmoi
+  doesn't list it as one.
 - **Line level** (the TUI only). The values of keys matching
   `secrets.mask_patterns`, and, when `secrets.token_formats` is on, common
   token formats whatever their key (GitHub, `sk-…`, AWS access keys, Slack)
@@ -426,7 +428,8 @@ would run.
   types and permissions in `chezmoi dump`; never from source filename prefixes
   (DEC-13, DEC-15). `tmpl` is on every entry chezmoi counts as a template, a
   script, a symlink or a `modify_` file included. It doesn't count a `modify_`
-  file that is one only through its `chezmoi:modify-template` line (#120).
+  file that is one only through its `chezmoi:modify-template` line; masking
+  finds that line in the source (§5 *Secrets*).
 - **Sort:** `both` first, then `you→`, `src→`, `run`; within each, by absolute
   target path in code-point order.
 - **Keys:** `enter` default fix · `a` apply · `r` re-add · `m` merge · `M`
