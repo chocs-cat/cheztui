@@ -4,19 +4,24 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
 from textual.content import Content
 
+from cheztui import ops
+from cheztui.runner import Completed
+from cheztui.secrets import MASK
 from cheztui.tui.app import CheztuiApp
 from cheztui.tui.screens import HelpScreen
 from cheztui.tui.views.base import FilterInput, RowList
 from cheztui.tui.views.drift import DriftView
 from cheztui.tui.views.files import FilesView
+from tests.conftest import Scratch, requires_chezmoi
 from tests.fake_chezmoi import FakeChezmoi
 from tests.test_chezmoi_reads import HOME, ROOT
-from tests.test_tui import make_app, settled, text
+from tests.test_tui import TOKEN, make_app, settled, text
 from tests.test_tui_screens import screen_text
 from tests.watching import eventually
 
@@ -312,3 +317,169 @@ def test_snapshot_files(tmp_path, snap_compare):
 
     fake = fake_with_inner(upstream=set())
     assert snap_compare(make_app(fake, tmp_path), terminal_size=(120, 32), run_before=opened)
+
+
+# --- The detail (spec §6 Files Detail; DEC-34) ------------------------------------------
+
+
+def head(app: CheztuiApp) -> str:
+    return text(app, "#files #detail-head")
+
+
+def body(app: CheztuiApp) -> str:
+    return text(app, "#files #detail-body")
+
+
+def one_file(
+    tmp_path: Path, name: str = ".conf", contents: bytes = b"", *, kind: str | None = None
+) -> FakeChezmoi:
+    """A clean entry with a source under `tmp_path`, in the `--include` list `kind` if given."""
+    dest, source = tmp_path / "home", tmp_path / "source"
+    fake = FakeChezmoi.in_sync(source=source, dest=dest, work_tree=source)
+    listed = json.dumps(
+        {
+            name: {
+                "absolute": str(dest / name),
+                "sourceAbsolute": str(source / name),
+                "sourceRelative": name,
+            }
+        }
+    )
+    fake.managed[None] = listed
+    if kind is not None:
+        fake.managed[kind] = listed
+    fake.cat[dest / name] = contents
+    return fake
+
+
+def commit_reply(fake: FakeChezmoi) -> None:
+    def reply(argv, env):
+        if argv[0] == "git" and "--format=%H%x00%s%x00%cs" in argv:
+            return Completed(argv, 0, b"c" * 40 + b"\0add conf\0" + b"2026-12-01\n", b"")
+        return None
+
+    fake.reply(reply)
+
+
+async def test_the_head_says_what_the_entry_is(tmp_path):
+    fake = one_file(tmp_path, contents=b"a = 1\n")
+    commit_reply(fake)
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / ".conf").write_text("a = 1\n")
+    app = make_app(fake, tmp_path)
+    async with app.run_test() as pilot:
+        await settled(pilot)
+        await pilot.press("2")
+        await settled(pilot)
+        assert head(app).splitlines()[1:] == [
+            f"source      {tmp_path}/source/.conf",
+            "attributes  file",
+            "size        6 bytes",
+            'commit      ccccccc 2026-12-01 "add conf"',
+        ]
+        assert body(app) == "a = 1"
+
+
+async def test_a_drifted_entry_shows_its_diff_and_v_its_contents(tmp_path):
+    fake = FakeChezmoi.drifted()
+    fake.cat[HOME / ".mine"] = b"mine\n"
+    app = make_app(fake, tmp_path)
+    async with app.run_test() as pilot:
+        await settled(pilot)
+        await pilot.press("2")
+        await go_to(pilot, ".mine")
+        await settled(pilot)
+        assert "you changed the target" in head(app)
+        assert "fix         re-add" in head(app)
+        assert "-edited in home" in body(app)
+        assert "View" in key_bar(app)
+        await pilot.press("v")
+        await settled(pilot)
+        assert body(app) == "mine"
+        assert "Diff" in key_bar(app)
+        await pilot.press("v")
+        await settled(pilot)
+        assert "-edited in home" in body(app)
+
+
+async def test_a_clean_secret_is_masked_until_r_and_again_on_leaving(tmp_path):
+    fake = one_file(tmp_path, contents=f"token = {TOKEN}\nplain = 1\n".encode())
+    app = make_app(fake, tmp_path)
+    async with app.run_test() as pilot:
+        await settled(pilot)
+        await pilot.press("2")
+        await settled(pilot)
+        assert body(app) == f"token = {MASK}\nplain = 1"
+        await pilot.press("R")
+        await settled(pilot)
+        assert TOKEN in body(app)
+        assert "revealed" in head(app)
+        await pilot.press("1", "2")
+        await settled(pilot)
+        assert body(app) == f"token = {MASK}\nplain = 1"
+        assert TOKEN not in repr(files(app).bodies) + repr(app.session_log)
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"), [(".env", None), (".conf", "encrypted")], ids=["glob", "enc"]
+)
+async def test_an_always_mask_or_encrypted_file_is_masked_whole(tmp_path, name, kind):
+    fake = one_file(tmp_path, name, b"one\ntwo\n", kind=kind)
+    app = make_app(fake, tmp_path)
+    async with app.run_test() as pilot:
+        await settled(pilot)
+        await pilot.press("2")
+        await settled(pilot)
+        assert body(app) == f"{MASK}\n{MASK}"
+
+
+async def test_a_row_whose_tags_change_during_a_read_never_shows_the_old_body(tmp_path):
+    fake = one_file(tmp_path, contents=b"plaintext\n")
+    release = fake.hold("cat")
+    app = make_app(fake, tmp_path)
+    async with app.run_test() as pilot:
+        await eventually(lambda: files(app).rows is not None)
+        await pilot.press("2")
+        await eventually(lambda: ("cat", str(tmp_path / "home" / ".conf")) in fake.chezmoi_calls)
+        fake.managed["encrypted"] = fake.managed[None]
+        await pilot.press("g")
+        release.set()
+        await settled(pilot)
+        assert body(app) == MASK
+        assert "plaintext" not in repr(files(app).bodies)
+
+
+@pytest.mark.parametrize(
+    ("include", "what"), [("dirs", "a directory"), ("remove", "a removed target")]
+)
+async def test_what_has_no_contents_says_so(tmp_path, include, what):
+    fake = one_file(tmp_path, kind=include)
+    fake.fail("cat", b"chezmoi: not a file, script, or symlink\n")
+    app = make_app(fake, tmp_path)
+    async with app.run_test() as pilot:
+        await settled(pilot)
+        await pilot.press("2")
+        await settled(pilot)
+        assert body(app) == f"({what} has no contents)"
+        assert app.session_log == []
+
+
+async def test_nothing_is_read_for_the_view_off_screen(tmp_path):
+    fake = one_file(tmp_path)
+    app = make_app(fake, tmp_path)
+    async with app.run_test() as pilot:
+        await settled(pilot)
+        assert not any(c[:1] == ("cat",) for c in fake.chezmoi_calls)
+
+
+@requires_chezmoi
+async def test_live_last_commit(scratch: Scratch):
+    (scratch.source / "dot_[x]").write_text("x\n")
+    (scratch.source / "dot_x").write_text("x\n")
+    scratch.commit_all("first")
+    (scratch.source / "dot_x").write_text("y\n")
+    scratch.commit_all("second")
+    found = await ops.last_commit(scratch.source, scratch.source / "dot_[x]")
+    assert found is not None
+    assert found[0].subject == "first"  # the name is taken literally
+    assert await ops.last_commit(scratch.source, scratch.source / "dot_new") is None

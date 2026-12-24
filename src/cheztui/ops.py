@@ -388,6 +388,22 @@ def sharing(chezmoi: Chezmoi) -> Chezmoi:
     return replace(chezmoi, runner=run)
 
 
+def target_size(target: Path) -> int | None:
+    """A regular file's size in the destination, or None when there is none there."""
+    try:
+        found = os.lstat(target)
+    except OSError:
+        return None
+    return found.st_size if stat.S_ISREG(found.st_mode) else None
+
+
+async def last_commit(
+    working_tree: Path, source: Path, *, git_runner: Runner = run_subprocess
+) -> tuple[Commit, str] | None:
+    """The last commit touching the source file and its date, or None (spec §6 Files)."""
+    return await Git(git_runner, work_tree=working_tree).last_commit(source)
+
+
 # --- The header's read (spec §4 Frame details, DEC-33) -----------------------
 
 
@@ -563,7 +579,7 @@ class DriftBody:
 async def drift_body(
     chezmoi: Chezmoi,
     secrets: SecretsConfig,
-    row: DriftRow,
+    row: DriftRow | FileEntry,
     dest_dir: Path,
     *,
     context: int,
@@ -578,7 +594,10 @@ async def drift_body(
     `drift()`'s do; front ends mask them.
     """
     if rendered:
-        text = _decode(await chezmoi.cat(row.target))
+        data = await chezmoi.cat(row.target)
+        if b"\0" in data:
+            return DriftBody(f"(binary, {len(data)} bytes)", False)
+        text = _decode(data)
     else:
         text = await chezmoi.diff(row.target)
     if reveal:

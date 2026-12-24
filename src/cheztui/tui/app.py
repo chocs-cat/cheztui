@@ -212,6 +212,8 @@ class CheztuiApp(App[None]):
         return self.view.query_one("#panes").has_class("-narrow")
 
     def _render_frame(self) -> None:
+        if not self.is_running:
+            return  # quitting: a read that ended as the app closed
         self._render_header()
         self._render_tabs()
         self._render_key_bar()
@@ -508,6 +510,8 @@ class CheztuiApp(App[None]):
             except (ChezmoiError, GitError) as e:
                 failed_view(view, e)
             else:
+                if not self.is_running:
+                    return  # quitting: the views are gone
                 view.show_rows(drift.rows)
             self._render_frame()
 
@@ -518,6 +522,8 @@ class CheztuiApp(App[None]):
             except (ChezmoiError, GitError) as e:
                 failed_view(view, e)
             else:
+                if not self.is_running:
+                    return
                 view.show_entries(entries)
             self._render_key_bar()
 
@@ -531,7 +537,8 @@ class CheztuiApp(App[None]):
             except (ChezmoiError, GitError) as e:
                 fail(e)
                 self.repo = None
-            self._render_header()
+            if self.is_running:
+                self._render_header()
 
         targets: tuple[Path, ...] | None = None
 

@@ -38,8 +38,9 @@ its reads and its one write worker, with the terminal runner
 `d` under `App.suspend()`; `keys.py` declares every key once, and the
 Textual bindings, the key bar, help and the palette are all generated from
 it; `views/base.py` is the list and detail panes with the filter and the
-selection, which each view in `views/` fills (`drift.py`, with the Drift
-actions' keys, and `files.py`, the tree of everything managed); `widgets/diff.py` colours a unified diff by line
+selection; `views/entry.py` adds what the views of chezmoi's entries share,
+the detail's masked body and its reads; `drift.py` (with the Drift actions'
+keys) and `files.py` (the tree of everything managed) fill them; `widgets/diff.py` colours a unified diff by line
 kind, and `widgets/confirm.py` is the preview modal over a `WritePlan`;
 `screens.py` holds help, the palette and the session log, and
 `settings.py` the settings screen.

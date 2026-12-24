@@ -98,7 +98,9 @@ watching off. Filter, selection, the session log and settings are in help.
 `2` switches to the Files view and `1` back. It lists everything chezmoi
 manages as a tree: `→` and `←` open and close a directory, drifted files carry
 their direction and tags, a closed directory says when something inside has
-drifted, and `/` finds a file even in a closed directory.
+drifted, and `/` finds a file even in a closed directory. The detail shows the
+source file, attributes, size and last commit, then the diff for a drifted entry
+(`v` for its contents) or the contents, masked as in Drift.
 
 ### Scripted edits
 

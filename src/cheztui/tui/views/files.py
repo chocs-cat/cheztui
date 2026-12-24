@@ -15,11 +15,17 @@ from pathlib import Path
 
 from textual.content import Content
 
+from cheztui import ops
+from cheztui.chezmoi import ChezmoiConfig
+from cheztui.git import GitError
 from cheztui.ops import DIRECTION_LABELS, FileEntry, display_target
 from cheztui.tui import keys
 from cheztui.tui.keys import Key
-from cheztui.tui.views.base import ListDetail, RowList
-from cheztui.tui.views.drift import DIRECTION_STYLES
+from cheztui.tui.views.base import RowList
+from cheztui.tui.views.drift import DIRECTION_STYLES, direction_words
+from cheztui.tui.views.entry import EntryView
+
+READING = "reading…"
 
 EXPAND = Key(
     "←/→",
@@ -27,6 +33,16 @@ EXPAND = Key(
     (("right", "expand"), ("left", "collapse")),
     label="Open",
 )
+CONTENTS = Key(
+    "v",
+    "View a drifted entry's contents, or its diff again",
+    (("v", "toggle_contents"),),
+    label="View",
+    palette=True,
+)
+
+# The kinds `chezmoi cat` prints.
+_HAS_CONTENTS = frozenset({"file", "symlink", "script"})
 
 
 @dataclass(frozen=True)
@@ -71,15 +87,17 @@ def tree(entries: Sequence[FileEntry]) -> tuple[Node, ...]:
     return tuple(nodes)
 
 
-class FilesView(ListDetail[Node]):
+class FilesView(EntryView[Node]):
     NAME = "Files"
     EMPTY = "nothing is managed"
-    KEYS = (EXPAND,)
+    KEYS = (EXPAND, CONTENTS)
     BINDINGS = keys.bindings(KEYS)
 
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self.expanded: set[Path] = set()
+        # The head's commit line, per source, until the next refresh.
+        self.commits: dict[Path, str] = {}
 
     @property
     def count(self) -> int | None:
@@ -121,8 +139,70 @@ class FilesView(ListDetail[Node]):
             parts += ["  ", Content.styled("drifted inside", "$warning")]
         return Content.assemble(*parts)
 
-    def head(self, row: Node) -> str:
-        return self.label(row)
+    # --- The detail (spec §6 Files Detail) ------------------------------------------
+
+    def item(self, row: Node) -> FileEntry | None:
+        return row.entry
+
+    def shows_contents(self, row: Node) -> bool:
+        return self.rendered or row.entry is None or row.entry.row is None
+
+    def no_body(self, row: Node) -> str | None:
+        entry = row.entry
+        if entry is None or entry.kind in _HAS_CONTENTS or not self.shows_contents(row):
+            return None
+        what = "a directory" if entry.kind == "dir" else "a removed target"
+        return f"({what} has no contents)"
+
+    def head(self, row: Node) -> Content:
+        entry = row.entry
+        if entry is None:
+            return Content(f"{self.label(row)}  a directory chezmoi doesn't manage itself")
+        drift = entry.row
+        words = f"  {direction_words(drift)}" if drift is not None else ""
+        attributes = [entry.kind, *(t for t in entry.tags if t not in ("dir", "link"))]
+        source = display_target(entry.source) if entry.source is not None else "(none)"
+        lines = [
+            f"{self.label(row)}{words}",
+            f"source      {source}",
+            f"attributes  {' '.join(attributes)}",
+        ]
+        size = ops.target_size(entry.target)
+        if size is not None:
+            lines.append(f"size        {size} byte{'' if size == 1 else 's'}")
+        if entry.source is not None:
+            lines.append(f"commit      {self.commits.get(entry.source, READING)}")
+        if drift is not None:
+            overwrites = " (overwrites your change)" if drift.fix_overwrites else ""
+            lines.append(f"fix         {drift.default_fix}{overwrites}")
+        parts: list[Content | str] = ["\n".join(lines)]
+        if self._revealed is not None:
+            parts += ["  ", Content.styled("revealed", "$warning")]
+        return Content.assemble(*parts)
+
+    async def read_more(self, row: Node, config: ChezmoiConfig) -> None:
+        source = row.entry.source if row.entry is not None else None
+        if source is None or source in self.commits:
+            return
+        try:
+            found = await ops.last_commit(
+                config.working_tree, source, git_runner=self.cheztui.git_runner
+            )
+        except GitError as e:
+            # The body doesn't depend on git, so only this line says what failed.
+            message = ops.mask_diagnostic(self.read_masker(), ops.failure_message(e), whole=False)
+            self.cheztui.record(f"✗ {message}")
+            self.commits[source] = f"✗ {message}"
+            return
+        if found is None:
+            self.commits[source] = "(not committed)"
+        else:
+            commit, date = found
+            self.commits[source] = f'{commit.sha[:7]} {date} "{commit.subject}"'
+
+    def reset_detail(self) -> None:
+        self.commits.clear()
+        super().reset_detail()
 
     def _visible(self) -> tuple[Node, ...]:
         rows = self.rows or ()
@@ -161,13 +241,25 @@ class FilesView(ListDetail[Node]):
             return row is not None and row.is_dir
         if action == "collapse":
             return row is not None and (bool(row.parents) or (row.is_dir and self._open(row)))
+        if action == "toggle_contents":
+            entry = row.entry if row is not None else None
+            return entry is not None and entry.row is not None and entry.kind in _HAS_CONTENTS
         return True
 
     def key_label(self, key: Key) -> str:
         row = self.current()
+        if key is CONTENTS and self.rendered:
+            return "Diff"
         if key is EXPAND and row is not None and row.is_dir and self._open(row):
             return "Close"
         return key.label
+
+    def action_toggle_contents(self) -> None:
+        if not self.check_action("toggle_contents", ()):
+            return
+        self._drop()
+        self.rendered = not self.rendered
+        self._render_detail()
 
     def action_expand(self) -> None:
         row = self.current()
