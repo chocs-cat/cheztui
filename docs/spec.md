@@ -255,12 +255,14 @@ files, so cheztui writes them in the source itself, on the same write path:
   makes every chezmoi command fail. If it can't, a rule cheztui wrote is taken
   back out, restoring the file's exact bytes; an edit made in the user's
   editor is kept, uncommitted, and the error says why.
-- The check is `chezmoi managed`. Only `chezmoi init` reads the config
-  template, so a broken one isn't found.
+- The check is `chezmoi managed`, so it doesn't find what that doesn't read: a
+  broken config template (only `chezmoi init` reads it), a script that won't
+  render, or an external with no URL.
 - Editing one is an interactive write (DEC-4), in the editor `chezmoi edit`
   would open. A symlink isn't edited, since git keeps the link and not what
-  it points at. If the editor fails, nothing is committed. Adding or removing a rule is previewed as a diff of the file.
-  Under `-n` cheztui writes and commits nothing.
+  it points at. If the editor fails, nothing is committed. Adding or removing
+  a rule is previewed as a diff of the file. Under `-n` cheztui writes and
+  commits nothing.
 - An uncommitted change to a special file doesn't block editing that same file
   when it is the only one in the source tree, so a broken edit can be put
   right (DEC-51). The commit takes the file as the editor leaves it, the
