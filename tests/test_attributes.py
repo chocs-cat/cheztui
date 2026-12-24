@@ -194,19 +194,21 @@ async def test_live_changes_are_committed_and_read_back(scratch: Scratch):
     assert "run_onchange_t.sh.tmpl" in sources(scratch)
     assert (scratch.home / ".a").stat().st_mode & 0o777 == 0o644  # until the next apply
 
+    rows = await entries(scratch)
     changes: tuple[tuple[str, dict[Attribute, bool]], ...] = (
-        (".d", {"exact": True, "private": True}),
         (".x", {"exact": False}),
         (".a", {"create": True}),
         (".d/sub/g", {"empty": True, "template": True}),
+        (".d", {"exact": True, "private": True}),
         (".empty", {"empty": False}),
         (".made", {"create": False}),
         ("s.sh", {"onchange": True, "once": False, "before": False}),
     )
     for name, change in changes:
-        row = (await entries(scratch))[name]
-        await run_plan(write, await write.prepare_attributes([row], change))
-        now = await state(write, (await entries(scratch))[name])
+        await run_plan(write, await write.prepare_attributes([rows[name]], change))
+    rows = await entries(scratch)
+    for name, change in changes:
+        now = await state(write, rows[name])
         assert {a: now[a] for a in change} == change, name
     assert {
         "exact_private_dot_d/f",

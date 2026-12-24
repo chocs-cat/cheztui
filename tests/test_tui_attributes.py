@@ -13,6 +13,7 @@ from cheztui.config import Config, UiConfig
 from cheztui.ops import Attribute, Attributes, Preflight, WriteEntry, WritePlan
 from cheztui.runner import Completed
 from cheztui.tui.app import CheztuiApp
+from cheztui.tui.widgets.confirm import PreviewModal
 from cheztui.tui.widgets.picker import AttributePicker, Changes
 from tests.conftest import Scratch, requires_chezmoi
 from tests.fake_chezmoi import FakeChezmoi
@@ -48,10 +49,21 @@ def answer_chattr(fake: FakeChezmoi, **has: set[str]) -> None:
 
 
 async def until_picker(pilot: Pilot) -> AttributePicker:
-    await until(pilot, lambda: isinstance(pilot.app.screen, AttributePicker))
+    # On screen isn't yet drawn: a key pressed before it is would be lost.
+    await until(
+        pilot,
+        lambda: isinstance(pilot.app.screen, AttributePicker) and pilot.app.screen.is_mounted,
+    )
     screen = pilot.app.screen
     assert isinstance(screen, AttributePicker)
     return screen
+
+
+async def until_asked(pilot: Pilot) -> PreviewModal:
+    """The destroy preview, once what is typed goes to its input."""
+    modal = await until_modal(pilot)
+    await until(pilot, lambda: isinstance(pilot.app.focused, Input))
+    return modal
 
 
 async def open_files(pilot: Pilot, *selected: str) -> None:
@@ -70,45 +82,41 @@ def found(*state: tuple[Attribute, bool | None]) -> Attributes:
     return Attributes(WritePlan(Preflight(S, H, S, False, ()), (entry,)), state)
 
 
-@pytest.mark.parametrize(
-    ("state", "keys", "changes"),
-    [
-        ([("private", False)], ["space"], {"private": True}),
-        ([("private", True), ("empty", False)], ["space"], {"private": False}),
-        ([("private", False), ("empty", False)], ["j", "j", "space"], {"empty": True}),
-        # Mixed: set, unset, then left as it is on each.
-        ([("private", None)], ["space"], {"private": True}),
-        ([("private", None)], ["space"] * 2, {"private": False}),
-        ([("private", None), ("empty", False)], ["space"] * 3, {}),
-        # One of a pair replaces the other, and gives it back.
-        (
-            [("once", True), ("onchange", False)],
-            ["j", "space"],
-            {"once": False, "onchange": True},
-        ),
-        ([("once", True), ("onchange", False)], ["j", "space", "space"], {}),
-        ([("private", False)], [], {}),
-        ([], ["space", "j"], {}),
-    ],
+PICKS: tuple[tuple[tuple[tuple[Attribute, bool | None], ...], list[str], Changes], ...] = (
+    ((("private", False),), ["space"], {"private": True}),
+    ((("private", True), ("empty", False)), ["space"], {"private": False}),
+    ((("private", False), ("empty", False)), ["j", "j", "space"], {"empty": True}),
+    # Mixed: set, unset, then left as it is on each.
+    ((("private", None),), ["space"], {"private": True}),
+    ((("private", None),), ["space"] * 2, {"private": False}),
+    ((("private", None), ("empty", False)), ["space"] * 3, {}),
+    # One of a pair replaces the other, and gives it back.
+    ((("once", True), ("onchange", False)), ["j", "space"], {"once": False, "onchange": True}),
+    ((("once", True), ("onchange", False)), ["j", "space", "space"], {}),
+    ((("private", False),), [], {}),
+    ((), ["space", "j"], {}),
 )
-async def test_picking(tmp_path, state, keys, changes: Changes):
+
+
+async def test_picking(tmp_path):
     app = make_app(FakeChezmoi.in_sync(), tmp_path)
     async with app.run_test() as pilot:
         await settled(pilot)
-        results: list[Changes | None] = []
-        picker = AttributePicker(found(*state))
-        app.push_screen(picker, results.append)
-        await pilot.press(*keys)
-        assert picker.changes == changes
-        await pilot.press("enter")
-        await pilot.pause()
-        if changes:
-            assert results == [changes]
-        else:  # it opened all the same, and `enter` has nothing to do
-            assert app.screen is picker
-            await pilot.press("escape")
+        for state, keys, changes in PICKS:
+            results: list[Changes | None] = []
+            picker = AttributePicker(found(*state))
+            await app.push_screen(picker, results.append)
+            await pilot.press(*keys)
+            assert picker.changes == changes, (state, keys)
+            await pilot.press("enter")
             await pilot.pause()
-            assert results == [None]
+            if changes:
+                assert results == [changes]
+            else:  # it opened all the same, and `enter` has nothing to do
+                assert app.screen is picker
+                await pilot.press("escape")
+                await pilot.pause()
+                assert results == [None]
 
 
 # --- `c` --------------------------------------------------------------------------------
@@ -207,7 +215,7 @@ async def test_a_destroy_runs_only_once_its_word_is_typed(tmp_path, root):  # no
         await open_files(pilot)
         await go_to(pilot, ".mine")
         await pilot.press("X")
-        modal = await until_modal(pilot)
+        modal = await until_asked(pilot)
         assert "Other machines keep their copy" in str(modal.query_one("#preview-notes").render())
         await pilot.press("enter", *"destro", "enter")
         await pilot.pause()
@@ -217,7 +225,7 @@ async def test_a_destroy_runs_only_once_its_word_is_typed(tmp_path, root):  # no
         assert writes(fake) == []
 
         await pilot.press("X")
-        await until_modal(pilot)
+        await until_asked(pilot)
         await pilot.press(*"destroy", "enter")
         await settled(pilot)
         assert writes(fake) == [("destroy", "--force", str(root / "home" / ".mine"))]
@@ -260,7 +268,7 @@ async def test_live_change_an_attribute_then_destroy(scratch: Scratch, monkeypat
 
         await go_to(pilot, ".mine")
         await pilot.press("X")
-        await until_modal(pilot)
+        await until_asked(pilot)
         await pilot.press(*"destroy", "enter")
         await settled(pilot)
         assert not (scratch.home / ".mine").exists()
@@ -297,6 +305,6 @@ def test_snapshot_destroy(snap_compare, snapshot_files):
     async def asked(pilot: Pilot) -> None:
         await open_files(pilot, ".mine")
         await pilot.press("X")
-        await until_modal(pilot)
+        await until_asked(pilot)
 
     assert snap_compare(snapshot_files, terminal_size=(120, 32), run_before=asked)
