@@ -211,9 +211,16 @@ class CheztuiApp(App[None]):
     def narrow(self) -> bool:
         return self.view.query_one("#panes").has_class("-narrow")
 
+    @property
+    def closing(self) -> bool:
+        """Quitting: a read can end after the views' widgets are gone, while
+        `is_running` is still true."""
+        main = self.screen_stack[0] if self.is_running and self.screen_stack else None
+        return main is None or len(main.query(RowList)) < 2  # each view's list
+
     def _render_frame(self) -> None:
-        if not self.is_running:
-            return  # quitting: a read that ended as the app closed
+        if self.closing:
+            return
         self._render_header()
         self._render_tabs()
         self._render_key_bar()
@@ -267,6 +274,8 @@ class CheztuiApp(App[None]):
         return self.view.key_label(key) if key in self.view.KEYS else key.label
 
     def _render_key_bar(self) -> None:
+        if self.closing:
+            return
         parts = [
             Content.assemble((key.keys, "bold $accent"), f" {self.key_label(key)}")
             for key in self.key_bar_keys()
@@ -274,8 +283,6 @@ class CheztuiApp(App[None]):
         self.query_one("#key-bar", Static).update(_joined(parts, "  "))
 
     def on_list_detail_changed(self, event: ListDetail.Changed) -> None:
-        if not self.is_running:
-            return  # quitting: a read that ended as the app closed, its view gone
         self._render_key_bar()
 
     # --- Log line and session log ---------------------------------------------
@@ -500,6 +507,8 @@ class CheztuiApp(App[None]):
 
         def failed_view(view: ListDetail, error: ChezmoiError | GitError) -> None:
             fail(error)
+            if self.closing:
+                return
             message = ops.mask_diagnostic(masker, ops.failure_message(error), whole=False)
             view.show_message(f"✗ {message}")
 
@@ -510,8 +519,8 @@ class CheztuiApp(App[None]):
             except (ChezmoiError, GitError) as e:
                 failed_view(view, e)
             else:
-                if not self.is_running:
-                    return  # quitting: the views are gone
+                if self.closing:
+                    return
                 view.show_rows(drift.rows)
             self._render_frame()
 
@@ -522,7 +531,7 @@ class CheztuiApp(App[None]):
             except (ChezmoiError, GitError) as e:
                 failed_view(view, e)
             else:
-                if not self.is_running:
+                if self.closing:
                     return
                 view.show_entries(entries)
             self._render_key_bar()
@@ -537,7 +546,7 @@ class CheztuiApp(App[None]):
             except (ChezmoiError, GitError) as e:
                 fail(e)
                 self.repo = None
-            if self.is_running:
+            if not self.closing:
                 self._render_header()
 
         targets: tuple[Path, ...] | None = None
@@ -560,6 +569,8 @@ class CheztuiApp(App[None]):
 
     def _finish(self, read_id: int, failures: list[tuple[str, str]]) -> None:
         """End the read: the log line shows its first failure, already logged."""
+        if self.closing:
+            return
         self._render_frame()
         if read_id != self._read_id:
             return

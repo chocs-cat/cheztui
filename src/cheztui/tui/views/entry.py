@@ -24,7 +24,7 @@ from cheztui.chezmoi import ChezmoiConfig, ChezmoiError, ChezmoiFailed
 from cheztui.ops import DriftBody, DriftRow, FileEntry
 from cheztui.secrets import Masker
 from cheztui.tui.keys import Key
-from cheztui.tui.views.base import ListDetail
+from cheztui.tui.views.base import ListDetail, RowList
 from cheztui.tui.widgets.diff import diff_content
 
 if TYPE_CHECKING:
@@ -128,6 +128,8 @@ class EntryView(ListDetail[Row], Generic[Row]):
         return (self.key(row), self.shows_contents(row), self.revealing)
 
     def _render_detail(self) -> None:
+        if not self.query(RowList):
+            return  # quitting: a body read that ended as the app closed
         row = self.current()
         item = self.item(row) if row is not None else None
         if item != self._row:

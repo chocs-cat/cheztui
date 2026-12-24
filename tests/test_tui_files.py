@@ -637,3 +637,15 @@ async def test_live_fix_forget_and_edit_source_from_files(
         assert (scratch.home / ".mine").read_text() == before
         assert (scratch.source / "dot_mine").read_text() == "mine\n# edited\n"
         assert log_line(app).startswith("edited ~/.mine → ")
+
+
+async def test_a_read_ending_as_the_app_closes_renders_nothing(tmp_path):
+    app = make_app(FakeChezmoi.drifted(), tmp_path)
+    async with app.run_test() as pilot:
+        await settled(pilot)
+        # What quitting leaves behind: the app still running, a view's widgets gone.
+        await app.query_one(DriftView).remove_children()
+        app._finish(app._read_id, [])
+        app._render_frame()
+        app._render_key_bar()
+        app.query_one(DriftView).reset_detail()
