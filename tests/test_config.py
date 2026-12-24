@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from cheztui.config import (
+    AdoptConfig,
     ConfigError,
     RefreshConfig,
     SecretsConfig,
@@ -39,6 +40,7 @@ def test_defaults_from_a_missing_file(path: Path):
         ("~/.config/karabiner/**", "~/.config/ghostty/config"),
         ("~/.netrc", "~/.ssh/id_*", "**/.env"),
     )
+    assert config.adopt == AdoptConfig(("~/.config", "~/.local/bin", "~/.ssh"))
     assert not path.exists()
     assert not path.parent.exists()
 
@@ -230,6 +232,8 @@ def test_a_write_that_fails_part_way_puts_the_file_back(
         ('[secrets]\nmask_patterns = ["("]\n', r"secrets.mask_patterns\[0\] is not a valid"),
         ("[secrets]\nmask_patterns = [1]\n", "secrets.mask_patterns must be a list of strings"),
         ('[secrets]\nnever_mask = "x"\n', "secrets.never_mask must be a list of strings"),
+        ('[adopt]\nroots = "~/x"\n', "adopt.roots must be a list of non-empty strings"),
+        ('[adopt]\nroots = [""]\n', "adopt.roots must be a list of non-empty strings"),
         ('[ui]\ntheme = ""\n', "ui.theme must be a non-empty string"),
         ("[ui]\ntheme = 3\n", "ui.theme must be a non-empty string"),
     ],

@@ -55,6 +55,7 @@ class ListDetail(Container, Generic[Row]):
         """The current row or its detail changed: the key bar may need redrawing."""
 
     NAME: ClassVar[str] = ""
+    NUMBER: ClassVar[int] = 0  # its key, and its place among the tabs (spec §4)
     KEYS: ClassVar[tuple[Key, ...]] = ()
     EMPTY: ClassVar[str] = ""  # the one line shown with no rows
 

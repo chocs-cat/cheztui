@@ -7,6 +7,7 @@ and whose home has real files, so eligibility sees what chezmoi left.
 
 from __future__ import annotations
 
+import fcntl
 import shutil
 from collections.abc import Iterator
 from dataclasses import replace
@@ -26,8 +27,10 @@ from cheztui.tui.widgets.confirm import PreviewModal, entry_line
 from tests.fake_chezmoi import FakeChezmoi
 from tests.test_tui import TOKEN, make_app, settled
 
-# The snapshots show the commands' absolute targets, so their root is fixed.
+# The snapshots show the commands' absolute targets, so their root is fixed, and
+# one test at a time has it, whichever process or run it is in.
 SNAPSHOT_ROOT = Path("/tmp/cheztui-snapshots")
+SNAPSHOT_LOCK = Path("/tmp/cheztui-snapshots.lock")
 
 
 @pytest.fixture
@@ -38,10 +41,12 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def snapshot_root(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    shutil.rmtree(SNAPSHOT_ROOT, ignore_errors=True)
-    monkeypatch.setenv("HOME", str(SNAPSHOT_ROOT / "home"))
-    yield SNAPSHOT_ROOT
-    shutil.rmtree(SNAPSHOT_ROOT, ignore_errors=True)
+    with SNAPSHOT_LOCK.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # let go when the file is closed
+        shutil.rmtree(SNAPSHOT_ROOT, ignore_errors=True)
+        monkeypatch.setenv("HOME", str(SNAPSHOT_ROOT / "home"))
+        yield SNAPSHOT_ROOT
+        shutil.rmtree(SNAPSHOT_ROOT, ignore_errors=True)
 
 
 async def drift_rows(app: CheztuiApp) -> dict[str, DriftRow]:

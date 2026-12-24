@@ -20,6 +20,10 @@ from cheztui.runner import Completed, Runner, run_subprocess
 
 MIN_VERSION = (2, 60, 0)  # DEC-21; raise CI's CHEZMOI_VERSION with it (DEC-24)
 
+# A big directory's children, each a path on the command line, can pass the
+# system's limit on one.
+_TARGETS_PER_CALL = 1000
+
 _VERSION_RE = re.compile(r"version v?(\d+)\.(\d+)\.(\d+)")
 
 
@@ -343,13 +347,22 @@ class Chezmoi:
             args.append(f"--exclude={','.join(exclude)}")
         return parse_managed(await self._text(*args, *map(str, targets)))
 
-    async def unmanaged(self, target: Path) -> list[Path]:
-        """What chezmoi doesn't manage under an existing directory, ignored entries left out.
+    async def unmanaged(self, *targets: Path) -> list[Path]:
+        """What chezmoi doesn't manage at or under `targets`, ignored entries left out.
 
-        A wholly unmanaged directory is one entry.
+        A wholly unmanaged directory is one entry. Every target must exist. With
+        none, chezmoi isn't run: it would list the whole destination.
         """
-        text = await self._text("unmanaged", "--path-style=absolute", str(target))
-        return [Path(line) for line in text.split("\n") if line]
+        found: list[Path] = []
+        for start in range(0, len(targets), _TARGETS_PER_CALL):
+            batch = targets[start : start + _TARGETS_PER_CALL]
+            text = await self._text("unmanaged", "-0", "--path-style=absolute", *map(str, batch))
+            found += [Path(name) for name in text.split("\0") if name]
+        return found
+
+    async def encrypts(self) -> bool:
+        """Whether chezmoi can encrypt: it has encryption configured, and it works."""
+        return (await self.run("encrypt", os.devnull, check=False)).returncode == 0
 
     async def dump(self, targets: Sequence[str | Path] = ()) -> dict[str, DumpEntry]:
         return parse_dump(await self._text("dump", "--format=json", *map(str, targets)))

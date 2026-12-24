@@ -49,7 +49,7 @@ Same shape as corral and tack.
 | Config | TOML via tomlkit, `~/.config/cheztui/config.toml` |
 | Watching | watchfiles |
 | Build | hatchling, uv, `uv.lock` |
-| Checks | pytest + pytest-asyncio + pytest-textual-snapshot, ruff (corral's rule set), ty |
+| Checks | pytest + pytest-asyncio + pytest-textual-snapshot + pytest-xdist, ruff (corral's rule set), ty |
 | Repo | `chocs-cat/cheztui`, default branch `master`, MIT |
 | Releases | release-please, Conventional Commits, CI-gated `master` |
 | Distribution | PyPI, Homebrew `chocs-cat/tap/cheztui` (`depends_on "chezmoi"`, and `"rust" => :build` for watchfiles, DEC-12), Claude plugin manifest (`.claude-plugin/`) |
@@ -192,6 +192,7 @@ empty target list never becomes an unscoped chezmoi call.
 | forget | `forget --force <targets…>` |
 | destroy | `destroy --force <targets…>` |
 | attributes | `chattr -- <modifiers> <targets…>` |
+| add (§6 Adopt) | `add <flags> <targets…>`, with `--recursive=false` when `--follow` is one |
 | interactive edit | `edit --apply <target>` |
 | edit the source only | `edit --apply=false --watch=false <target>` |
 | interactive merge | `merge <targets…>` |
@@ -578,7 +579,9 @@ unmanaged entries, and the ignore rules in effect.
   source, as rendered on this machine, with the file it comes from. cheztui
   doesn't match patterns itself, so it doesn't list what each rule hides.
 - **Detail:** size, mode and a file's contents, read from disk and masked by
-  the line-level rules and `always_mask`.
+  the line-level rules and `always_mask`, whose globs match its real path too.
+  Only a regular file is read, and one
+  past 256 KiB isn't shown.
 - **Keys**, which act on the selection as Files' do (DEC-48): `a` add (flag
   picker: template, encrypt, exact, follow, create) ·
   `i` ignore (adds a rule to `.chezmoiignore`) · `X` delete on every machine
@@ -589,13 +592,23 @@ unmanaged entries, and the ignore rules in effect.
   become managed would overwrite its source. A selection is added together, in
   one commit. The preview shows chezmoi's secret warnings, and warns when a
   file matching `always_mask` would be added unencrypted, one inside a chosen
-  directory or behind a followed symlink included; such a file is masked whole.
+  directory or behind a followed symlink included; such a file is masked whole,
+  and so is an entry chezmoi finds a secret in, or says something of that
+  cheztui can't place, which a line break in a name can cause. It also names what is left out
+  because it is ignored. An entry reached through a symlink below the
+  destination is left out, naming the symlink: `chezmoi add` would add the
+  symlink as a file and then fail to put the entry under it, leaving the source
+  tree dirty.
 - **Add's flags** start unset, and the picker offers those every chosen entry
   can take. A file takes `template`, `encrypt` and `create`; a directory takes
   them for the files in it, and `exact`; a symlink takes `follow` when it
   points at a regular file, and a file's flags only along with it. `encrypt`
   is offered only when chezmoi has encryption configured, and `exact` only
-  when the directory's parent is managed or is the destination (DEC-52).
+  when the directory's parent is managed or is the destination (DEC-52); a
+  parent that is there only for an external has no source, and doesn't count.
+  Nor is `exact` offered when the directory holds, at any depth, a pipe, a
+  socket or a device chezmoi doesn't ignore: every later `chezmoi status` and
+  `apply` would fail on it. Both are checked again just before the command.
 - **Ignore** follows §5 *Rules*. The entry isn't managed to begin with, so a
   rule has no effect, and is taken back out, when `chezmoi unmanaged` still
   lists the entry or something in it.
@@ -604,8 +617,10 @@ unmanaged entries, and the ignore rules in effect.
   the repo holds none. Here the target becomes a drift row, deleted when it is
   applied.
 - **Reads** run when the view is first shown, and with each refresh while it
-  is showing, so a slow scan never delays the other views. The roots are not
-  watched.
+  is showing, so a slow scan never delays the other views. After a refresh it
+  missed, or a cancelled read, showing the view reads again. A failed read
+  shows only here, and a directory that can't be listed only on its own line.
+  The roots are not watched.
 
 ### 7 · Secrets & Encryption
 
@@ -872,7 +887,8 @@ one path, a file or a directory added recursively.
 
 - A path chezmoi already manages is refused, pointing at `cheztui edit`
   (DEC-19), and so is a directory holding a managed entry, since `chezmoi add`
-  would overwrite that entry's source (DEC-31).
+  would overwrite that entry's source (DEC-31). So is a path reached through a
+  symlink below the destination (§6 Adopt, *Add*).
 - The diff is the output of `chezmoi add --dry-run --verbose`. A failed dry
   run (a path that doesn't exist, or isn't under the destination) and an empty
   one (an ignored path) are refusals.
@@ -900,7 +916,7 @@ line in it (§11).
 when `XDG_CONFIG_HOME` is set and not empty). A missing file means the
 defaults below; cheztui creates the file only when the settings screen
 saves. Each table arrives with the feature that reads it: v0.1 reads `[ui]`,
-`[refresh]` and `[secrets]`.
+`[refresh]` and `[secrets]`, v0.2 `[adopt]`.
 
 - An unknown key or table is kept and ignored.
 - A file that can't be read or isn't valid TOML, or a known value of the wrong
@@ -973,10 +989,11 @@ src/cheztui/
     settings.py   the settings screen
     views/        base.py (the list and detail panes, filter, selection)
                   entry.py (Drift's actions and the masked body, shared)
+                  tree.py (what the tree views share)
                   drift.py files.py scripts.py data.py externals.py
                   adopt.py secrets.py health.py repo.py preview.py
     widgets/      diff.py (highlighted unified diff), confirm.py (preview
-                  modal), picker.py (flags/attributes), tree.py
+                  modal), picker.py (flags/attributes)
 ```
 
 - One chezmoi call per data source per refresh; results cached and shared
@@ -1032,6 +1049,9 @@ src/cheztui/
 - **Skill:** `tests/test_skill.py` parses every `cheztui` line in the skill's
   `sh` blocks with the CLI's parser, and runs the skill's flow in the scratch
   setup, checking §7's and §8's shapes and exit codes.
+- **In parallel:** `make check` and CI split the suite across processes
+  (pytest-xdist), one per core and five at most. `pytest` on its own runs one
+  process.
 - **CI:** Linux; macOS is checked by local runs before each push (DEC-24).
   The test job installs chezmoi at the floor version
   (DEC-21), so integration tests run in CI against the oldest chezmoi cheztui

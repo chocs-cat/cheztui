@@ -8,7 +8,7 @@ and bug reports are welcome.
 ```sh
 uv sync
 make check                    # everything below, as CI runs it
-uv run pytest
+uv run pytest                 # add -n 5 for five processes, as make check does
 uv run ruff check . && uv run ruff format --check .
 uv run ty check               # types (ty is pinned: it's pre-1.0)
 uv run cheztui --help         # the dev install
@@ -40,11 +40,13 @@ its reads and its one write worker, with the terminal runner
 Textual bindings, the key bar, help and the palette are all generated from
 it; `views/base.py` is the list and detail panes with the filter and the
 selection; `views/entry.py` adds what the views of chezmoi's entries share,
-Drift's actions and the detail's masked body and its reads; `drift.py` and
-`files.py` (the tree of everything managed, under a group of chezmoi's own
-special files) fill them; `widgets/diff.py` colours a unified diff by line
+Drift's actions and the detail's masked body and its reads; `views/tree.py`
+is a list that opens and closes as a tree; `drift.py`, `files.py` (the tree of
+everything managed, under a group of chezmoi's own special files) and
+`adopt.py` (the tree of what isn't managed, read apart from the rest) fill
+them; `widgets/diff.py` colours a unified diff by line
 kind, `widgets/confirm.py` is the preview modal over a `WritePlan`, and
-`widgets/picker.py` the attribute picker;
+`widgets/picker.py` the attribute and flag pickers;
 `screens.py` holds help, the palette and the session log, and
 `settings.py` the settings screen.
 
@@ -84,6 +86,13 @@ can still read its source, then commits that one file through `chezmoi git`
 the user's editor; it executes like any interactive write.
 `prepare_ignore(rows)` plans ignore rules, previewed as the file's diff; one
 that chezmoi rejects, or that leaves its target managed, is taken back out.
+`prepare_ignore_unmanaged(rows)` does the same for what chezmoi doesn't manage
+yet, where a rule fails when chezmoi still lists the entry.
+
+`read_add(rows)` and `prepare_add(rows, flags)` add unmanaged entries: the
+flags they can all take, then one `chezmoi add` for the selection. They share
+the dry run and the masking with `cheztui add`, and just before any `add` runs,
+`execute` checks again that nothing it names has become managed.
 
 Plans and results hold masked text only: raw chezmoi output stays inside
 the write path. The scripted CLI commands and the Drift view's actions

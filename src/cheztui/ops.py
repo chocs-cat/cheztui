@@ -39,7 +39,7 @@ from cheztui.chezmoi import (
     ManagedEntry,
     StatusRow,
 )
-from cheztui.config import Config, SecretsConfig
+from cheztui.config import AdoptConfig, Config, SecretsConfig
 from cheztui.edit import Spec, SpecError, apply_spec, sha256, split_lines, unified_diff
 from cheztui.git import Commit, Git, GitError, GitFailed
 from cheztui.runner import Completed, Runner, run_subprocess
@@ -396,6 +396,141 @@ def sharing(chezmoi: Chezmoi) -> Chezmoi:
     return replace(chezmoi, runner=run)
 
 
+# --- What isn't managed (spec §6 Adopt, §7 `unmanaged`) -------------------------
+
+
+UnmanagedKind = Literal["file", "dir", "symlink", "other"]
+
+
+@dataclass(frozen=True)
+class UnmanagedEntry:
+    """Something chezmoi doesn't manage; a directory with nothing managed in it is one entry."""
+
+    target: Path
+    kind: UnmanagedKind  # `other`: a pipe, a socket or a device, which chezmoi can't add
+
+
+class PathError(Exception):
+    """A path given, or an `adopt.roots` entry, that can't be looked under (CLI exit 2)."""
+
+
+def adopt_roots(adopt: AdoptConfig, dest_dir: Path) -> tuple[Path, ...]:
+    """`adopt.roots` that exist, `~` being the destination (spec §9, DEC-26)."""
+    roots = []
+    for text in adopt.roots:
+        path = dest_dir if text == "~" else dest_dir / text.removeprefix("~/")
+        path = Path(os.path.normpath(path))
+        if not path.is_relative_to(dest_dir):
+            raise PathError(f"adopt.roots: {text} is outside {display_target(dest_dir)}")
+        if os.path.lexists(path):
+            roots.append(path)
+    return tuple(roots)
+
+
+def _given_roots(paths: Sequence[str | Path], dest_dir: Path) -> tuple[Path, ...]:
+    """The command line's paths, which unlike a configured root must exist (spec §7)."""
+    roots = tuple(map(normalize_target, paths))
+    for path in roots:
+        if not path.is_relative_to(dest_dir):
+            raise PathError(f"{display_target(path)} is outside {display_target(dest_dir)}")
+        if not os.path.lexists(path):
+            raise PathError(f"{display_target(path)} doesn't exist")
+    return roots
+
+
+def unmanaged_kind(target: Path) -> UnmanagedKind | None:
+    """What is on disk at `target`, a symlink not followed, or None when nothing is."""
+    try:
+        mode = os.lstat(target).st_mode
+    except OSError:
+        return None
+    if stat.S_ISLNK(mode):
+        return "symlink"
+    if stat.S_ISDIR(mode):
+        return "dir"
+    return "file" if stat.S_ISREG(mode) else "other"
+
+
+def _unmanaged_entries(listed: Iterable[Path]) -> tuple[UnmanagedEntry, ...]:
+    """The paths chezmoi listed, by path in code-point order, each once.
+
+    Overlapping paths make chezmoi list a directory and something in it; the
+    directory covers both.
+    """
+    kinds = {path: unmanaged_kind(path) for path in listed}
+    dirs = {path for path, kind in kinds.items() if kind == "dir"}
+    return tuple(
+        UnmanagedEntry(path, kind)
+        for path, kind in sorted(kinds.items(), key=lambda item: str(item[0]))
+        if kind is not None and not any(p in dirs for p in path.parents)
+    )
+
+
+async def unmanaged(
+    chezmoi: Chezmoi, adopt: AdoptConfig, paths: Sequence[str | Path] = ()
+) -> tuple[UnmanagedEntry, ...]:
+    """What chezmoi doesn't manage under `paths`, else under `adopt.roots`."""
+    dest_dir = (await chezmoi.dump_config()).dest_dir
+    roots = _given_roots(paths, dest_dir) if paths else adopt_roots(adopt, dest_dir)
+    return _unmanaged_entries(await chezmoi.unmanaged(*roots))
+
+
+@dataclass(frozen=True)
+class Unmanaged:
+    """What the Adopt view lists: the entries, and what is in the directories opened."""
+
+    dest_dir: Path
+    entries: tuple[UnmanagedEntry, ...]
+    children: Mapping[Path, tuple[UnmanagedEntry, ...]] = field(default_factory=dict)
+    failed: Mapping[Path, ChezmoiError] = field(default_factory=dict)  # by directory
+
+
+async def read_adopt(chezmoi: Chezmoi, adopt: AdoptConfig, opened: Collection[Path]) -> Unmanaged:
+    """What is unmanaged under `adopt.roots`, with the children of each directory
+    in `opened` that is still listed. One that can't be read fails alone."""
+    dest_dir = (await chezmoi.dump_config()).dest_dir
+    try:
+        roots = adopt_roots(adopt, dest_dir)
+    except PathError as e:
+        raise ChezmoiError(str(e)) from e
+    entries = _unmanaged_entries(await chezmoi.unmanaged(*roots))
+    children: dict[Path, tuple[UnmanagedEntry, ...]] = {}
+    failed: dict[Path, ChezmoiError] = {}
+
+    async def look_in(level: Iterable[UnmanagedEntry]) -> None:
+        for entry in level:
+            if entry.kind == "dir" and entry.target in opened:
+                try:
+                    found = await unmanaged_children(chezmoi, entry.target)
+                except ChezmoiError as e:
+                    failed[entry.target] = e
+                else:
+                    children[entry.target] = found
+                    await look_in(found)
+
+    await look_in(entries)
+    return Unmanaged(dest_dir, entries, children, failed)
+
+
+async def unmanaged_children(chezmoi: Chezmoi, directory: Path) -> tuple[UnmanagedEntry, ...]:
+    """What is directly in an unmanaged directory, less what chezmoi ignores.
+
+    chezmoi lists such a directory as one entry, so its children come from
+    disk, and chezmoi is asked about each by name.
+    """
+
+    def children() -> list[Path]:
+        with os.scandir(directory) as found:
+            return [Path(child.path) for child in found]
+
+    try:
+        listed = await asyncio.to_thread(children)
+    except OSError as e:
+        raise ChezmoiError(f"can't list {display_target(directory)}: {e.strerror}") from e
+    kept = set(await chezmoi.unmanaged(*listed))
+    return _unmanaged_entries(path for path in listed if path in kept)
+
+
 def target_size(target: Path) -> int | None:
     """A regular file's size in the destination, or None when there is none there."""
     try:
@@ -647,6 +782,47 @@ def special_body(
     return DriftBody(done.text, done.masked)
 
 
+# --- An unmanaged file's contents (spec §6 Adopt *Detail*) ---------------------
+
+BODY_LIMIT = 256 * 1024  # bytes; a home directory holds databases and archives too
+
+
+async def unmanaged_body(
+    secrets: SecretsConfig, entry: UnmanagedEntry, dest_dir: Path, *, reveal: bool = False
+) -> DriftBody:
+    """A file's contents from disk, masked as any other body."""
+    data = await asyncio.to_thread(_read_regular, entry.target)
+    if isinstance(data, int):
+        return DriftBody(f"({data} bytes: too big to show)", False)
+    if b"\0" in data:
+        return DriftBody(f"(binary, {len(data)} bytes)", False)
+    if reveal:
+        return DriftBody(_decode(data), False)
+    masker = Masker(secrets, dest_dir)
+    # Under a symlinked directory, a glob may name the file by its real path.
+    whole = any(map(masker.masks_whole, _behind(entry.target, dest_dir)))
+    done = masker.mask(_decode(data), entry.target, whole=whole)
+    return DriftBody(done.text, done.masked)
+
+
+def _read_regular(path: Path) -> bytes | int:
+    """The file's bytes, or its size when it is past `BODY_LIMIT`.
+
+    Whatever is at the path by now: a pipe is opened without waiting for the
+    other end and never read, and a symlink isn't followed.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as file:
+            found = os.fstat(fd)
+            if not stat.S_ISREG(found.st_mode):
+                raise ChezmoiError(f"{display_target(path)} isn't a regular file now")
+            data = file.read(BODY_LIMIT + 1)
+    except OSError as e:
+        raise ChezmoiError(f"can't read {display_target(path)}: {e.strerror}") from e
+    return data if len(data) <= BODY_LIMIT else max(found.st_size, len(data))
+
+
 # --- The write path (spec §5 Write flow; DEC-8, DEC-27 to DEC-30) ------------
 
 Action = Literal[
@@ -706,6 +882,10 @@ KIND_ATTRIBUTES: dict[Kind, tuple[Attribute, ...]] = {
     "script": ("once", "onchange", "before", "after"),
     "remove": (),
 }
+# What `chezmoi add` can be told, in the order the picker lists it (spec §6 Adopt).
+AddFlag = Literal["template", "encrypt", "create", "exact", "follow"]
+ADD_FLAGS: tuple[AddFlag, ...] = ("template", "encrypt", "create", "exact", "follow")
+FILE_FLAGS: frozenset[AddFlag] = frozenset({"template", "encrypt", "create"})
 TEMPLATE_SCRIPT = "a template script: chezmoi would stop rendering it"  # DEC-50
 # Setting one of a pair unsets the other.
 EXCLUSIVE: tuple[tuple[Attribute, Attribute], ...] = (("once", "onchange"), ("before", "after"))
@@ -756,6 +936,7 @@ class Rules:
     file: Path
     before: str | None  # the previewed file's sha256; None: there was none
     lines: tuple[str, ...]
+    unmanaged: bool = False  # for entries chezmoi doesn't manage to begin with
 
 
 @dataclass(frozen=True)
@@ -789,7 +970,8 @@ class WriteEntry:
     action: Action
     selected: bool
     diff: str | None = None  # masked dry-run output; None when not previewed
-    masking: tuple[str, ...] = ()  # whole-masking reasons: encrypted, always_mask, secret_template
+    # Whole-masking reasons: encrypted, always_mask, secret_template, secret (chezmoi found one).
+    masking: tuple[str, ...] = ()
     overwrites: bool = False  # applying it overwrites the user's change (DEC-16)
     excluded: str | None = None  # why the action can't take it
     implied_by: Path | None = None  # the forgotten directory this descendant goes with
@@ -804,6 +986,7 @@ _NOTES: dict[Action, str] = {
     "chattr": "Only the source changes; the target follows on the next apply.",
     "ignore": "chezmoi leaves it alone from now on. The target and its source both stay.",
 }
+_NO_SOURCE_NOTE = "chezmoi leaves it alone from now on. Nothing is deleted."
 
 
 @dataclass(frozen=True)
@@ -818,6 +1001,7 @@ class WritePlan:
     apply_all: bool = False
     prefix: tuple[str, ...] = field(default=(), repr=False)  # chezmoi's argv before the command
     modifiers: str = ""  # `chattr`'s, comma-separated
+    flags: tuple[str, ...] = ()  # `add`'s, as arguments
 
     @property
     def blocked(self) -> bool:
@@ -826,8 +1010,12 @@ class WritePlan:
     @property
     def notes(self) -> tuple[str, ...]:
         """What the preview says about the whole plan (spec §5 Destroy, §6 Files)."""
-        actions = {e.action for e in self.entries if e.excluded is None}
-        return tuple(note for action, note in _NOTES.items() if action in actions)
+        taken = [e for e in self.entries if e.excluded is None]
+        actions = {e.action for e in taken}
+        notes = _NOTES
+        if all(e.source is None for e in taken):
+            notes = {**_NOTES, "ignore": _NO_SOURCE_NOTE}
+        return tuple(note for action, note in notes.items() if action in actions)
 
     @property
     def confirm_word(self) -> str | None:
@@ -870,7 +1058,7 @@ class WritePlan:
             )
             for e in self.entries
         )
-        commands = _commands(entries, self.prefix, self.modifiers)
+        commands = _commands(entries, self.prefix, self.modifiers, self.flags)
         return replace(self, entries=entries, commands=commands)
 
 
@@ -889,6 +1077,23 @@ class Attributes:
     @property
     def taken(self) -> tuple[Path, ...]:
         return tuple(e.target for e in self.plan.entries if e.excluded is None)
+
+
+@dataclass(frozen=True)
+class AddChoice:
+    """What the add picker offers: the flags every entry it takes can have (spec §6 Adopt).
+
+    `plan` holds the entries, the left-out ones with their reason, and no
+    command; when it is blocked nothing is offered.
+    """
+
+    plan: WritePlan
+    offered: tuple[AddFlag, ...] = ()
+    needs_follow: bool = False  # a symlink among them: a file's flags only along with `follow`
+
+    @property
+    def taken(self) -> tuple[Path, ...]:
+        return _added(self.plan.entries)
 
 
 Outcome = Literal["ok", "failed", "refused", "dry run"]
@@ -1369,16 +1574,17 @@ class WriteOps:
             pf = await self.preflight()
             if pf.blocked:
                 return Refusal("the source tree has uncommitted changes", pf.stray)
+            through = _through_a_symlink(target, pf.dest_dir)
+            if through is not None:
+                return Refusal(f"{name} is {through}")
             masker = self.masker(pf)
-            whole = encrypt or masker.masks_whole(target)
-            if target.is_dir() and not target.is_symlink():
-                for root, _, files in os.walk(target, followlinks=False):
-                    for filename in files:
-                        path = Path(root) / filename
-                        if not path.is_symlink() and path.is_file() and masker.masks_whole(path):
-                            whole = True
-            flags = (*(("--template",) if template else ()), *(("--encrypt",) if encrypt else ()))
-            done = await self.chezmoi.run("add", *PREVIEW_FLAGS, *flags, str(target), check=False)
+            chosen: set[AddFlag] = set()
+            chosen |= {"template"} if template else set()
+            chosen |= {"encrypt"} if encrypt else set()
+            flags = _add_arguments(chosen)
+            masking, _ = await self._add_masking(target, chosen, masker)
+            whole = bool(masking)
+            done = await self._add_dry_run(target, flags)
             if done.returncode or not done.stdout:
                 stderr = _decode(done.stderr)
                 error = (
@@ -1412,7 +1618,7 @@ class WriteOps:
                 None,
                 "add",
                 True,
-                masking=("encrypted" if encrypt else "always_mask",) if whole else (),
+                masking=masking,
             )
             plan = WritePlan(pf, (entry,), (command,), prefix=prefix)
         outcome = await self.execute(plan, confirmed=True)
@@ -1430,6 +1636,280 @@ class WriteOps:
             verified=verified,
             error=None if verified else f"{name} doesn't verify after the add",
         )
+
+    # --- What adding shares: `cheztui add` and Adopt's `a` (spec §6 Adopt, §8) ---
+
+    async def _add_dry_run(self, target: Path, flags: tuple[str, ...]) -> Completed:
+        """What `chezmoi add` would do. Unmasked: transient (DEC-30)."""
+        args = _arguments("add", "", (*PREVIEW_FLAGS, *flags))
+        return await self.chezmoi.run(*args, str(target), check=False)
+
+    async def _add_masking(
+        self, target: Path, flags: Collection[AddFlag], masker: Masker
+    ) -> tuple[tuple[str, ...], list[Path]]:
+        """Why the addition is masked whole, and the `always_mask` files behind it."""
+        found = await asyncio.to_thread(_always_masked, target, masker, "follow" in flags)
+        if "encrypt" in flags:
+            return ("encrypted",), found
+        return ("always_mask",) if found else (), found
+
+    async def _cant_adopt(self, command: WriteCommand, pf: Preflight) -> str | None:
+        """Why what the command names can't be added or ignored now, or None.
+
+        Asked again just before it runs: `chezmoi add` overwrites the source of
+        an entry that has become managed, writes half of one reached through a
+        symlink, and `--exact` can make an unmanaged parent exact (DEC-52) or
+        take in a file chezmoi then fails on (spec §6 *Add*, *Add's flags*).
+        """
+        managed = await self.chezmoi.managed(targets=command.targets)
+        now = sorted(
+            m.absolute
+            for m in managed.values()
+            if any(m.absolute.is_relative_to(t) for t in command.targets)
+        )
+        if now:
+            return f"chezmoi manages {some([display_target(t) for t in now])} now"
+        if command.action != "add":
+            return None
+        for target in command.targets:
+            through = _through_a_symlink(target, pf.dest_dir)
+            if through is not None:
+                return f"{display_target(target)} is {through}"
+        if "--exact" in command.argv[len(self.chezmoi.argv()) :]:
+            own = await self._with_a_source()
+            for target in command.targets:
+                if not _parent_managed(target, own, pf):
+                    return f"chezmoi doesn't manage {display_target(target.parent)} now"
+                reason = await self._cant_be_exact(target, pf)
+                if reason is not None:
+                    return f"{display_target(target)} {reason}"
+        return None
+
+    async def _cant_be_exact(self, directory: Path, pf: Preflight) -> str | None:
+        """What in an unmanaged directory would make every later `chezmoi status`
+        and `apply` fail if it were exact, or None (spec §6 *Add's flags*)."""
+        try:
+            found = await asyncio.to_thread(_special_files, directory)
+        except OSError as e:
+            return f"can't take exact: can't check what is in it: {e.strerror}"
+        if not found:
+            return None
+        # `chezmoi unmanaged` never lists these, so only adding says which are ignored.
+        done = await self._add_dry_run(directory, ())
+        said = "\n" + _decode(done.stderr)
+
+        def ignored(path: Path) -> bool:
+            above = [p for p in (path, *path.parents) if p.is_relative_to(directory)]
+            return done.returncode == 0 and any(
+                f"\n{_IGNORING}{p.relative_to(pf.dest_dir)}\n" in said for p in above
+            )
+
+        names = [_one_line(str(p.relative_to(directory))) for p in found if not ignored(p)]
+        if not names:
+            return None
+        return f"can't take exact: it holds a pipe, a socket or a device: {some(sorted(names))}"
+
+    async def _with_a_source(self) -> set[Path]:
+        """The managed entries with a source of their own, so no directory that is
+        there only for an external (DEC-47)."""
+        managed = await self.chezmoi.managed(exclude=["externals"])
+        return {m.absolute for m in managed.values() if m.source_relative}
+
+    # --- Adopt (spec §6 Adopt; DEC-48, DEC-52) -----------------------------------
+
+    async def read_add(self, rows: Sequence[UnmanagedEntry]) -> AddChoice:
+        """The flags every chosen entry can take, for the picker."""
+        async with self._lock:
+            pf = await self.preflight()
+            entries = await self._unmanaged_entries("add", rows, pf)
+            found = AddChoice(WritePlan(pf, entries, prefix=tuple(self.chezmoi.argv())))
+            if pf.blocked or not found.taken:
+                return found
+            own = await sanitized(self._with_a_source(), None, whole=True)
+            shared = set.intersection(*(_takes(t, own, pf) for t in found.taken))
+            links = any(t.is_symlink() for t in found.taken)
+            if links and "follow" not in shared:
+                shared -= FILE_FLAGS  # a symlink takes them only along with `follow`
+            if "exact" in shared:
+                for target in found.taken:
+                    if await sanitized(self._cant_be_exact(target, pf), None, whole=True):
+                        shared.discard("exact")
+                        break
+            if "encrypt" in shared and not await self.chezmoi.encrypts():
+                shared.discard("encrypt")
+            offered = tuple(flag for flag in ADD_FLAGS if flag in shared)
+            return replace(found, offered=offered, needs_follow=links)
+
+    async def prepare_add(
+        self, rows: Sequence[UnmanagedEntry], flags: Collection[AddFlag] = ()
+    ) -> WritePlan:
+        """Add the entries in one command, all with the same flags.
+
+        A directory takes everything in it, so what is chosen inside one isn't
+        named. Each target is previewed on its own, with what chezmoi warns of.
+        """
+        async with self._lock:
+            pf = await self.preflight()
+            entries = await self._unmanaged_entries("add", rows, pf)
+            arguments = _add_arguments(flags)
+            prefix = tuple(self.chezmoi.argv())
+            plan = WritePlan(pf, entries, prefix=prefix, flags=arguments)
+            if pf.blocked:
+                return replace(plan, commands=_commands(entries, prefix, flags=arguments))
+            own = await sanitized(self._with_a_source(), None, whole=True)
+            masker = self.masker(pf)
+            ready = list(entries)
+            for i, e in enumerate(entries):
+                if e.excluded is not None or e.implied_by is not None:
+                    continue
+                unfit = set(flags) - _takes(e.target, own, pf)
+                if unfit:
+                    ready[i] = _left_out(e, f"it can't take {', '.join(sorted(unfit))}")
+                    continue
+                alone = FILE_FLAGS & {*flags} if "follow" not in flags else set()
+                if alone and e.target.is_symlink():
+                    why = f"a symlink takes {', '.join(sorted(alone))} only along with follow"
+                    ready[i] = _left_out(e, why)
+                    continue
+                if "exact" in flags:
+                    reason = await sanitized(self._cant_be_exact(e.target, pf), None, whole=True)
+                    if reason is not None:
+                        ready[i] = _left_out(e, reason)
+                        continue
+                masking, always = await self._add_masking(e.target, flags, masker)
+                done = await self._add_dry_run(e.target, arguments)
+                stderr = _decode(done.stderr)
+                said = _add_warnings(stderr, e.target)
+                # A failure's own error is always one more message of no known form.
+                if said.secrets or said.unplaced > (done.returncode != 0):
+                    masking = (*masking, "secret")
+                whole = bool(masking)
+                if done.returncode != 0:
+                    error = short_error(stderr, "add", done.returncode)
+                    return replace(
+                        plan,
+                        entries=tuple(ready),
+                        error=masker.mask(error, e.target, whole=whole).text,
+                        diagnostic=masker.mask(stderr, e.target, whole=whole).text,
+                    )
+                other = [mask_diagnostic(masker, line, whole=whole) for line in said.other]
+                if not done.stdout:
+                    why = f": {other[-1]}" if other else ""
+                    ready[i] = _left_out(e, f"chezmoi would add nothing{why}")
+                    continue
+                clear = "encrypt" not in flags and ("follow" in flags or not e.target.is_symlink())
+                warnings = await self._unencrypted(e.target, always) if clear else []
+                found = [
+                    # chezmoi's own words for the rule that matched, never the match.
+                    f"chezmoi found a possible secret: {mask_diagnostic(masker, line, whole=False)}"
+                    for line in said.secrets
+                ]
+                warnings += _few(found)
+                if said.ignored:
+                    warnings.append(f"leaves out what is ignored: {some(said.ignored)}")
+                diff = masker.mask(_decode(done.stdout), e.target, diff=True, whole=whole).text
+                ready[i] = replace(e, diff=diff, masking=masking, warnings=(*warnings, *other))
+            left = {e.target for e in ready if e.excluded is not None}
+            # What was chosen inside a directory that is left out goes with it.
+            ready = [
+                _left_out(e, f"goes with {display_target(e.implied_by)}, which is left out")
+                if e.implied_by in left and e.implied_by is not None
+                else e
+                for e in ready
+            ]
+            return replace(
+                plan,
+                entries=tuple(ready),
+                commands=_commands(ready, prefix, flags=arguments),
+            )
+
+    async def _unencrypted(self, target: Path, always: Sequence[Path]) -> list[str]:
+        """The warning for the `always_mask` files that would be added in clear text."""
+        # Masking covers an ignored file too; only what chezmoi adds is worth a
+        # warning: neither the file nor a directory above it is ignored.
+        way = {
+            path: [path, *(p for p in path.parents if p != target and p.is_relative_to(target))]
+            for path in always
+            if path != target
+        }
+        asked = sorted({p for paths in way.values() for p in paths})
+        kept = set(await sanitized(self.chezmoi.unmanaged(*asked), None, whole=True))
+        names = [str(p.relative_to(target)) for p, paths in sorted(way.items()) if kept >= {*paths}]
+        if target in always:
+            names = []
+        elif not names:
+            return []
+        what = f": {some(names)}" if names else ""
+        return [f"added unencrypted, though always_mask covers it{what}"]
+
+    async def _unmanaged_entries(
+        self, action: Action, rows: Sequence[UnmanagedEntry], pf: Preflight
+    ) -> tuple[WriteEntry, ...]:
+        """The plan's entries, judged by what is on disk and in chezmoi now.
+
+        What is chosen inside a chosen directory goes with it.
+        """
+        kinds = {t: unmanaged_kind(t) for t in sorted({r.target for r in rows}, key=str)}
+        there = [t for t, kind in kinds.items() if kind is not None]
+        managed: set[Path] = set()
+        listed = set(there)
+        if there and not pf.blocked:
+            found = await sanitized(self.chezmoi.managed(targets=there), None, whole=True)
+            managed = {m.absolute for m in found.values()}
+            listed = set(await sanitized(self.chezmoi.unmanaged(*there), None, whole=True))
+
+        def reason(target: Path, kind: UnmanagedKind | None) -> str | None:
+            if kind is None:
+                return "it is gone"
+            if target in managed:
+                return "chezmoi manages it now"
+            if any(m.is_relative_to(target) for m in managed):
+                return "chezmoi manages something in it now"
+            through = _through_a_symlink(target, pf.dest_dir) if action == "add" else None
+            return (
+                through
+                or eligibility(action, UnmanagedEntry(target, kind))
+                or (None if target in listed else "chezmoi ignores it now")
+            )
+
+        entries = []
+        dirs: set[Path] = set()
+        for target, kind in kinds.items():
+            excluded = reason(target, kind)
+            under = next((p for p in reversed(target.parents) if p in dirs), None)
+            if excluded is None and under is None and kind == "dir":
+                dirs.add(target)
+            entries.append(
+                WriteEntry(
+                    target,
+                    None,
+                    action,
+                    selected=excluded is None,
+                    excluded=excluded,
+                    implied_by=under if excluded is None else None,
+                )
+            )
+        return tuple(entries)
+
+    async def prepare_ignore_unmanaged(self, rows: Sequence[UnmanagedEntry]) -> WritePlan:
+        """Add an ignore rule for each entry, as `prepare_ignore` does (spec §5 *Rules*)."""
+        async with self._lock:
+            pf = await self.preflight()
+            entries = list(await self._unmanaged_entries("ignore", rows, pf))
+            plan = WritePlan(pf, tuple(entries), prefix=tuple(self.chezmoi.argv()))
+            if pf.blocked:
+                return plan
+            lines, chosen = [], []
+            for i, e in enumerate(entries):
+                if e.excluded is not None or e.implied_by is not None:
+                    continue
+                is_dir = _is_real_dir(e.target)
+                relative = e.target.relative_to(pf.dest_dir).as_posix()
+                chosen.append(e.target)
+                lines.append(rule(relative, everything_in_it=is_dir))
+                if is_dir:
+                    entries[i] = replace(e, warnings=(_everything_in(e.target),))
+            return await self._plan_rules(plan, entries, chosen, lines, unmanaged=True)
 
     # --- Preparation (spec §5 Drift command plans; DEC-16, DEC-28) ---------
 
@@ -1540,16 +2020,9 @@ class WriteOps:
         roots = {t for t in external if not any(p in external for p in t.parents)}
         reasons = {}
         for target in targets:
-            link = next(
-                (
-                    p
-                    for p in reversed(target.parents)
-                    if p != pf.dest_dir and p.is_relative_to(pf.dest_dir) and p.is_symlink()
-                ),
-                None,
-            )
-            if link is not None:
-                reasons[target] = f"reached through a symlink: {display_target(link)}"
+            through = _through_a_symlink(target, pf.dest_dir)
+            if through is not None:
+                reasons[target] = through
                 continue
             if target not in own and os.path.lexists(target):
                 reasons[target] = "chezmoi doesn't manage what is at its path"
@@ -1919,14 +2392,11 @@ class WriteOps:
             plan = WritePlan(pf, tuple(entries), prefix=tuple(self.chezmoi.argv()))
             if pf.blocked:
                 return plan
-            root = await sanitized(self.chezmoi.source_path(), None, whole=True)
             managed = await sanitized(self.chezmoi.managed(), None, whole=True)
             targets = sorted(m.absolute for m in managed.values())
             inside = {row.target: [t for t in targets if row.target in t.parents] for row in rows}
             taken = {e.target for e in entries if e.excluded is None and e.target in targets}
             dirs = {r.target for r in rows if r.kind == "dir" or inside[r.target]} & taken
-            file = ignore_file(root)
-            whole = self.masker(pf).masks_whole(file)
             lines, chosen = [], []
             for i, (e, row) in enumerate(zip(entries, rows, strict=True)):
                 under = next((p for p in reversed(row.target.parents) if p in dirs), None)
@@ -1940,31 +2410,48 @@ class WriteOps:
                     if inside[row.target]:
                         names = some([str(t.relative_to(row.target)) for t in inside[row.target]])
                         e = replace(e, warnings=(f"with everything in it: {names}",))
-                if e.excluded is None and whole:
-                    e = replace(e, masking=("always_mask",))
                 entries[i] = e
-            plan = replace(plan, entries=tuple(entries))
-            if not lines:
-                return plan
-            try:
-                old = _rules_file(file)
-            except OSError as e:
-                return replace(plan, error=f"can't use {file.name}: {e.strerror}")
-            name = _in_tree(file, pf.working_tree)
-            diff = unified_diff(_decode(old or b""), _decode(with_rules(old or b"", lines)), name)
-            diff = self.masker(pf).mask(diff, file, diff=True, whole=whole).text
-            rules = Rules(file, _digest(old), tuple(lines))
-            return replace(
-                plan,
-                entries=tuple(e if e.excluded else replace(e, diff=diff) for e in entries),
-                commands=(WriteCommand("ignore", tuple(chosen), (), False, rules=rules),),
-            )
+            return await self._plan_rules(plan, entries, chosen, lines)
+
+    async def _plan_rules(
+        self,
+        plan: WritePlan,
+        entries: Sequence[WriteEntry],
+        chosen: Sequence[Path],
+        lines: Sequence[str],
+        *,
+        unmanaged: bool = False,
+    ) -> WritePlan:
+        """The plan writing `lines`, one per `chosen` target, each entry showing the file's diff."""
+        pf = plan.preflight
+        root = await sanitized(self.chezmoi.source_path(), None, whole=True)
+        file = ignore_file(root)
+        masker = self.masker(pf)
+        whole = masker.masks_whole(file)
+        if whole:
+            entries = [e if e.excluded else replace(e, masking=("always_mask",)) for e in entries]
+        plan = replace(plan, entries=tuple(entries))
+        if not lines:
+            return plan
+        try:
+            old = _rules_file(file)
+        except OSError as e:
+            return replace(plan, error=f"can't use {file.name}: {e.strerror}")
+        name = _in_tree(file, pf.working_tree)
+        diff = unified_diff(_decode(old or b""), _decode(with_rules(old or b"", lines)), name)
+        diff = masker.mask(diff, file, diff=True, whole=whole).text
+        rules = Rules(file, _digest(old), tuple(lines), unmanaged)
+        return replace(
+            plan,
+            entries=tuple(e if e.excluded else replace(e, diff=diff) for e in entries),
+            commands=(WriteCommand("ignore", tuple(chosen), (), False, rules=rules),),
+        )
 
     async def _add_rules(
         self, command: WriteCommand, rules: Rules, pf: Preflight, mask: Callable[[str], str]
     ) -> CommandResult:
         """Write the rules, check them, then commit. One chezmoi rejects, or that
-        leaves its target managed, takes them all back out."""
+        leaves its target managed, or still offered to add, takes them all back out."""
         file = rules.file
         failed = CommandResult(command, "failed")
         try:
@@ -1978,7 +2465,8 @@ class WriteOps:
         new = with_rules(old or b"", rules.lines)
         try:
             file.write_bytes(new)
-            stopped = await self._ineffective(command.targets)
+            check = self._still_listed if rules.unmanaged else self._ineffective
+            stopped = await check(command.targets)
         except (ChezmoiError, OSError) as e:
             stopped = _Stopped("can't add the rule", str(e), str(e))
         except BaseException:
@@ -2009,6 +2497,23 @@ class WriteOps:
         names = some([display_target(t) for t in still])
         return _Stopped(
             f"chezmoi still manages {names}: another rule wins, such as one starting with !", "", ""
+        )
+
+    async def _still_listed(self, targets: Sequence[Path]) -> _Stopped | None:
+        """`_ineffective`, for entries that were never managed (spec §6 Adopt)."""
+        try:
+            await self.chezmoi.managed()  # the check every rule gets: the source still reads
+            still = await self.chezmoi.unmanaged(*(t for t in targets if os.path.lexists(t)))
+        except ChezmoiFailed as e:
+            why = _first_error(e.stderr) or str(e)
+            return _Stopped("chezmoi can't read its source with the rule", why, e.stderr)
+        if not still:
+            return None
+        names = some([display_target(t) for t in sorted(still)])
+        return _Stopped(
+            f"chezmoi doesn't ignore {names}: another rule wins, such as one starting with !",
+            "",
+            "",
         )
 
     async def _edit_special(
@@ -2208,6 +2713,11 @@ class WriteOps:
                 if reasons:
                     text = "; ".join(f"{display_target(t)} {why}" for t, why in reasons.items())
                     return _refused(command, text)
+            if command.action == "add" or (command.rules and command.rules.unmanaged):
+                # Again too: what was unmanaged at the preview may not be now.
+                reason = await self._cant_adopt(command, pf)
+                if reason is not None:
+                    return _refused(command, reason)
         except (ChezmoiError, GitError) as e:
             return _refused(command, f"pre-flight failed: {mask(str(e))}")
         if command.action == "edit-special":
@@ -2397,17 +2907,20 @@ def drifted(row: ActionRow) -> bool:
     return isinstance(_action_row(row), DriftRow)
 
 
-def eligibility(action: Action, row: ActionRow) -> str | None:
+def eligibility(action: Action, row: ActionRow | UnmanagedEntry) -> str | None:
     """Why `action` can't take `row`, or None (spec §5 Drift command plans, §6; DEC-28).
 
     From chezmoi's metadata and the destination's file type, never from
     source names (DEC-13, DEC-15). An entry in sync has nothing to apply,
     re-add or merge (DEC-48).
     """
-    if action == "chattr":
-        return _attributes_eligibility(row)
     if action == "ignore":
         return "its name has a line break" if "\n" in str(row.target) else None
+    if isinstance(row, UnmanagedEntry):
+        assert action == "add", action
+        return "not a file, a directory or a symlink" if row.kind == "other" else None
+    if action == "chattr":
+        return _attributes_eligibility(row)
     row = _action_row(row)
     if isinstance(row, FileEntry) and action in ("apply", "re-add", "merge"):
         return "in sync"
@@ -2483,6 +2996,155 @@ def _ignore_entry(row: FileEntry) -> WriteEntry:
         excluded=excluded,
         direction=row.drift,
     )
+
+
+def _left_out(entry: WriteEntry, reason: str) -> WriteEntry:
+    return replace(entry, selected=False, excluded=reason, implied_by=None)
+
+
+def _added(entries: Iterable[WriteEntry]) -> tuple[Path, ...]:
+    """The targets a command names: neither left out nor inside another."""
+    return tuple(e.target for e in entries if e.excluded is None and e.implied_by is None)
+
+
+def _add_arguments(flags: Collection[AddFlag]) -> tuple[str, ...]:
+    """`chezmoi add`'s arguments. chezmoi refuses `--follow` along with adding
+    recursively when it also adds the parents; a followed link is one file."""
+    arguments = tuple(f"--{flag}" for flag in ADD_FLAGS if flag in flags)
+    return (*arguments, "--recursive=false") if "follow" in flags else arguments
+
+
+def _takes(target: Path, own: Collection[Path], pf: Preflight) -> set[AddFlag]:
+    """The flags the entry on disk can take (spec §6 Adopt *Add's flags*, DEC-52)."""
+    kind = unmanaged_kind(target)
+    if kind == "file":
+        return set(FILE_FLAGS)
+    if kind == "dir":
+        return {*FILE_FLAGS, "exact"} if _parent_managed(target, own, pf) else set(FILE_FLAGS)
+    # Not `Path.is_file`, which raises where the way to the file can't be searched.
+    if kind == "symlink" and os.path.isfile(target):  # noqa: PTH113
+        return {*FILE_FLAGS, "follow"}
+    return set()
+
+
+def _through_a_symlink(target: Path, dest_dir: Path) -> str | None:
+    """Why chezmoi can't write `target`: a directory above it, below the
+    destination, is a symlink. None when there is none."""
+    for path in reversed(target.parents):
+        if path != dest_dir and path.is_relative_to(dest_dir) and unmanaged_kind(path) == "symlink":
+            return f"reached through a symlink: {display_target(path)}"
+    return None
+
+
+def _special_files(directory: Path) -> list[Path]:
+    """The pipes, sockets and devices at any depth; a directory that can't be listed raises."""
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    return [
+        path
+        for root, _, files in os.walk(directory, onerror=fail, followlinks=False)
+        for path in (Path(root) / name for name in files)
+        if unmanaged_kind(path) == "other"
+    ]
+
+
+def _parent_managed(target: Path, own: Collection[Path], pf: Preflight) -> bool:
+    return target.parent == pf.dest_dir or target.parent in own
+
+
+def _always_masked(target: Path, masker: Masker, follow: bool) -> list[Path]:
+    """The files adding `target` would read that `always_mask` covers, or `target`
+    itself for one behind a followed symlink; ignored ones included."""
+    if masker.masks_whole(target):
+        return [target]
+    if target.is_symlink():
+        behind = _behind(target, masker.home) if follow else ()
+        return [target] if any(map(masker.masks_whole, behind)) else []
+    if not target.is_dir():
+        return []
+    return [
+        path
+        for root, _, files in os.walk(target, followlinks=False)
+        for path in (Path(root) / name for name in files)
+        if masker.masks_whole(path) and unmanaged_kind(path) == "file"
+    ]
+
+
+def _behind(link: Path, dest_dir: Path) -> list[Path]:
+    """Every path a symlink, or one above it, goes through to its file, as the globs
+    would name it."""
+    found = []
+    path = link
+    for _ in range(40):  # a loop ends too; the kernel gives up about there
+        try:
+            path = Path(os.path.normpath(path.parent / path.readlink()))
+        except OSError:
+            break
+        found.append(path)
+    real = link.resolve()
+    found.append(real)
+    home = dest_dir.resolve()
+    if real.is_relative_to(home):  # the destination itself reached through a symlink
+        found.append(dest_dir / real.relative_to(home))
+    return found
+
+
+# A name can hold a line break or `:1: `, so the path is whatever comes before the last place.
+_SECRET_FOUND = re.compile(r"chezmoi: (/.*):(\d+): ([^\n]*)", re.DOTALL)
+_WARNING = "chezmoi: warning: "
+_IGNORING = f"{_WARNING}ignoring "
+
+
+@dataclass(frozen=True)
+class _AddWarnings:
+    """What `chezmoi add` says on stderr. Unmasked: transient (DEC-30)."""
+
+    secrets: list[str] = field(default_factory=list)  # by place, with the rule that matched
+    ignored: list[str] = field(default_factory=list)  # the names it leaves out
+    other: list[str] = field(default_factory=list)
+    unplaced: int = 0  # messages of no known form: one may be a secret found
+
+
+def _add_warnings(stderr: str, target: Path) -> _AddWarnings:
+    """Cut where a line starts with `chezmoi: `, never with `splitlines()`: a
+    message goes on over several lines when the name in it does. A name holding
+    that very start still cuts one in two, and neither half is then placed."""
+    said = _AddWarnings()
+    unplaced = 0
+    for message in re.split(r"\n(?=chezmoi: )", stderr.removesuffix("\n")):
+        found = _SECRET_FOUND.fullmatch(message)
+        if found is not None:
+            path = Path(found[1])
+            inside = path != target and path.is_relative_to(target)
+            place = f"{_one_line(str(path.relative_to(target)))} line" if inside else "line"
+            said.secrets.append(f"{place} {found[2]} ({found[3].strip()})")
+        elif message.startswith(_IGNORING):
+            said.ignored.append(_one_line(Path(message.removeprefix(_IGNORING)).name))
+        elif message.strip():
+            unplaced += not message.startswith(_WARNING)
+            lines = message.removeprefix("chezmoi: ").splitlines()
+            said.other.extend(line.strip() for line in lines if line.strip())
+    return replace(said, unplaced=unplaced)
+
+
+def _one_line(name: str) -> str:
+    return " ".join(name.splitlines())
+
+
+def _few(lines: Sequence[str], limit: int = 5) -> list[str]:
+    more = len(lines) - limit
+    return [*lines[:limit], *([f"and {more} more warnings"] if more > 0 else [])]
+
+
+def _everything_in(directory: Path) -> str:
+    """What goes with an ignored directory."""
+    try:
+        names = sorted(p.name for p in directory.iterdir())
+    except OSError:
+        names = []
+    return "with everything in it" + (f": {some(names)}" if names else "")
 
 
 def _by_target(rows: Sequence[FileEntry]) -> list[FileEntry]:
@@ -2570,7 +3232,10 @@ def _arguments(action: Action, modifiers: str, flags: tuple[str, ...] = ()) -> t
 
 
 def _commands(
-    entries: Iterable[WriteEntry], prefix: tuple[str, ...], modifiers: str = ""
+    entries: Iterable[WriteEntry],
+    prefix: tuple[str, ...],
+    modifiers: str = "",
+    flags: tuple[str, ...] = (),
 ) -> tuple[WriteCommand, ...]:
     """One command per action group, naming only its selected targets (DEC-28)."""
     groups: dict[Action, list[Path]] = {}
@@ -2586,7 +3251,7 @@ def _commands(
             WriteCommand(
                 action,
                 tuple(batch),
-                (*prefix, *_arguments(action, modifiers), *map(str, batch)),
+                (*prefix, *_arguments(action, modifiers, flags), *map(str, batch)),
                 action in INTERACTIVE,
             )
             for batch in batches

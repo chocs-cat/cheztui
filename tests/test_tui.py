@@ -13,7 +13,7 @@ import pytest
 from textual.content import Content
 from textual.pilot import Pilot
 from textual.widgets import Static
-from textual.worker import WorkerCancelled, WorkerState
+from textual.worker import Worker, WorkerCancelled, WorkerState
 
 from cheztui.config import Config, SecretsConfig, UiConfig
 from cheztui.tui.app import CheztuiApp
@@ -36,17 +36,22 @@ async def settled(pilot: Pilot) -> None:
     """Wait for the workers that end: the watcher's runs until it is stopped.
 
     One cancelled while waited for (a body read the next one supersedes)
-    raises out of `wait_for_complete` before the rest are done, so wait again.
+    raises out of `wait_for_complete` before the rest are done, and one that
+    ends can start another (a refresh, then a body), so wait again.
     """
+
+    def running() -> list[Worker]:
+        return [w for w in pilot.app.workers if w.group != "watch" and not w.is_finished]
+
     for _ in range(200):
-        workers = [w for w in pilot.app.workers if w.group != "watch" and not w.is_cancelled]
         try:
-            if workers:  # an empty list waits for every worker
+            if workers := running():  # an empty list waits for every worker
                 await pilot.app.workers.wait_for_complete(workers)
         except WorkerCancelled:
             continue
         await pilot.pause()
-        return
+        if not running():
+            return
     raise AssertionError("workers never settled")
 
 
@@ -155,7 +160,7 @@ async def test_before_the_first_read_finishes(tmp_path):
         await pilot.pause()
         assert header(app) == ("cheztui", "")
         assert text(app, "#log-line") == "reading chezmoi…"
-        assert text(app, "#tabs").strip() == "1 Drift   2 Files"
+        assert text(app, "#tabs").strip() == "1 Drift   2 Files   6 Adopt"
         assert listed(app) == []
         release.set()
         await settled(pilot)
@@ -170,14 +175,14 @@ async def test_the_drift_tab_counts_drift_rows(tmp_path):
     app = make_app(FakeChezmoi.drifted(), tmp_path)
     async with app.run_test() as pilot:
         await settled(pilot)
-        assert text(app, "#tabs").strip() == "1 Drift 6   2 Files"
+        assert text(app, "#tabs").strip() == "1 Drift 6   2 Files   6 Adopt"
 
 
 async def test_the_tab_has_no_count_in_sync(tmp_path):
     app = make_app(FakeChezmoi.in_sync(), tmp_path)
     async with app.run_test() as pilot:
         await settled(pilot)
-        assert text(app, "#tabs").strip() == "1 Drift   2 Files"
+        assert text(app, "#tabs").strip() == "1 Drift   2 Files   6 Adopt"
         assert listed(app) == ["✓ in sync"]
 
 
@@ -187,7 +192,7 @@ async def test_missing_views_numbers_do_nothing(tmp_path):
     async with app.run_test() as pilot:
         await settled(pilot)
         before = (len(fake.log), header(app), text(app, "#tabs"), listed(app))
-        for key in "345678901":
+        for key in "34578901":
             await pilot.press(key)
         await settled(pilot)
         assert (len(fake.log), header(app), text(app, "#tabs"), listed(app)) == before
@@ -208,7 +213,7 @@ async def test_a_failed_status_clears_the_list(tmp_path):
         assert text(app, "#log-line") == message
         assert styles(app, "#log-line") == ["$error"]
         assert listed(app) == [message]
-        assert text(app, "#tabs").strip() == "1 Drift   2 Files"
+        assert text(app, "#tabs").strip() == "1 Drift   2 Files   6 Adopt"
         # The header's own read succeeded; the verify badge goes with the Drift data.
         assert header(app) == ("cheztui • /scratch/source", "master ↑1 ↓2   clean")
 
@@ -254,7 +259,7 @@ async def test_chezmoi_too_old_leaves_everything_blank(tmp_path):
         await settled(pilot)
         assert header(app) == ("cheztui", "")
         assert listed(app) == []
-        assert text(app, "#tabs").strip() == "1 Drift   2 Files"
+        assert text(app, "#tabs").strip() == "1 Drift   2 Files   6 Adopt"
         assert text(app, "#log-line") == (
             "✗ chezmoi 2.59.0 is too old: cheztui needs 2.60.0 or later"
         )
@@ -424,7 +429,7 @@ async def test_a_successful_read_clears_an_earlier_error(tmp_path):
         await pilot.press("g")
         await settled(pilot)
         assert text(app, "#log-line") == ""
-        assert text(app, "#tabs").strip() == "1 Drift 6   2 Files"
+        assert text(app, "#tabs").strip() == "1 Drift 6   2 Files   6 Adopt"
 
 
 async def test_q_quits(tmp_path):

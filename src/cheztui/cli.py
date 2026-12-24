@@ -3,6 +3,7 @@
     cheztui                     the TUI (on a terminal), else help
     cheztui status [--json]     drift rows with direction and default fix
     cheztui files [--json]      every managed entry
+    cheztui unmanaged [PATH…] [--json]  what chezmoi doesn't manage yet
     cheztui verify [--json]     pass/fail and the failing targets
     cheztui edit TARGET --ops FILE|- [--dry-run] [--allow-drift] [--reveal] [--json]
     cheztui add PATH [--template] [--encrypt] [--dry-run] [--reveal] [--json]
@@ -48,9 +49,18 @@ def build_parser() -> argparse.ArgumentParser:
     for name, help_text in (
         ("status", "drift rows with direction and default fix"),
         ("files", "every managed entry with its kind, tags and drift"),
+        ("unmanaged", "what chezmoi doesn't manage yet"),
         ("verify", "whether every target matches its target state"),
     ):
         sub = commands.add_parser(name, help=help_text, description=help_text.capitalize() + ".")
+        if name == "unmanaged":
+            sub.add_argument(
+                "paths",
+                nargs="*",
+                type=Path,
+                metavar="PATH",
+                help="where to look (default: adopt.roots in cheztui's config)",
+            )
         sub.add_argument("--json", action="store_true", help="print JSON on stdout")
     edit = commands.add_parser("edit", help="scripted edit of one managed file")
     edit.add_argument("target", type=Path, help="the managed file to edit")
@@ -168,6 +178,16 @@ def _files(entries: Sequence[ops.FileEntry], as_json: bool) -> int:
     return EXIT_OK
 
 
+def _unmanaged(entries: Sequence[ops.UnmanagedEntry], as_json: bool) -> int:
+    if as_json:
+        listed = [{"target": str(e.target), "kind": e.kind} for e in entries]
+        print(json.dumps({"unmanaged": listed}, indent=2))
+    elif entries:
+        home = Path.home()
+        print("\n".join(_table([(e.kind, _display(e.target, home)) for e in entries])))
+    return EXIT_OK
+
+
 def _verify(drift: ops.Drift, as_json: bool) -> int:
     if as_json:
         print(
@@ -190,7 +210,7 @@ _COMMANDS: dict[str, Callable[[ops.Drift, bool], int]] = {"status": _status, "ve
 async def _read(args: argparse.Namespace) -> int:
     """Load the config, check chezmoi, read what the command lists, print it (spec §7)."""
     try:
-        config.load()
+        settings = config.load()
     except config.ConfigError as e:
         _error(str(e))
         return EXIT_USAGE
@@ -203,15 +223,18 @@ async def _read(args: argparse.Namespace) -> int:
     try:
         await chezmoi.check_version()
         if args.command == "files":
-            entries = await ops.files(chezmoi)
-        else:
-            drift = await ops.drift(chezmoi)
+            return _files(await ops.files(chezmoi), args.json)
+        if args.command == "unmanaged":
+            found = await ops.unmanaged(chezmoi, settings.adopt, args.paths)
+            return _unmanaged(found, args.json)
+        drift = await ops.drift(chezmoi)
+    except ops.PathError as e:
+        _error(str(e))
+        return EXIT_USAGE
     except ChezmoiError as e:
         # The message ends with chezmoi's last error line (spec §7, DEC-25).
         _error(ops.failure_message(e))
         return EXIT_CHEZMOI
-    if args.command == "files":
-        return _files(entries, args.json)
     return _COMMANDS[args.command](drift, args.json)
 
 

@@ -21,6 +21,7 @@ the result is JSON on stdout, notes and warnings go to stderr.
 ```sh
 cheztui status --json     # what drifted, which side changed, the fix
 cheztui files --json      # everything chezmoi manages
+cheztui unmanaged ~/.config --json  # what it doesn't manage there
 cheztui verify --json     # does every target match its source?
 ```
 
@@ -36,6 +37,11 @@ come from `tmpl`, `enc`, `exec`, `link`, `ext`, `dir`. `files` gives
 `symlink`, `script` or `remove` (a `.chezmoiremove` rule deletes it), and
 `drift` is the entry's `direction` in `status`, or `null` when in sync.
 chezmoi's own special files (`.chezmoiignore` and the rest) aren't listed.
+`unmanaged` gives `{"unmanaged": [{target, kind}]}`, `kind` being `file`,
+`dir`, `symlink` or `other` (a pipe or a socket, which can't be added). A
+directory with nothing managed in it is one entry, and what chezmoi ignores
+isn't listed. With no path it looks under the user's `adopt.roots`; a path that
+doesn't exist or is outside the home directory exits 2.
 `verify` gives
 `{"verified": bool, "failing": [target, …]}` and exits 1 when not verified.
 
@@ -151,6 +157,9 @@ refusals are its safety: do what each one asks, never look for a way past it.
   commit, stash or delete them to get a clean tree.
 - **chezmoi's `edit.command` is set**: chezmoi would open the user's editor
   instead of cheztui's. Tell the user; don't change their chezmoi config.
+- **Reached through a symlink** (`… is reached through a symlink: ~/.local`):
+  chezmoi can't add a path below a symlinked directory. Tell the user, and ask
+  whether to add the file at its real path instead.
 - **Not a regular file, an external, not UTF-8**: `cheztui edit` changes one
   text file. Tell the user.
 

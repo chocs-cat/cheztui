@@ -89,7 +89,8 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: chezmoi --version
       - run: uv sync --locked
-      - run: uv run pytest -q -rs
+      # As `make check` runs them (Makefile, PARALLEL).
+      - run: uv run pytest -q -rs -n auto --maxprocesses 5
 
   package:
     # Build the sdist and wheel, then install each into a fresh environment

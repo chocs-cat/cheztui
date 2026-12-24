@@ -57,6 +57,7 @@ APPLY_ALL = Key("A", "Apply all", (("A", "apply_all"),), palette=True)
 
 class DriftView(EntryView[DriftRow]):
     NAME = "Drift"
+    NUMBER = 1
     EMPTY = "✓ in sync"
     KEYS = (
         FIX,

@@ -1,11 +1,7 @@
 """The Files view: every managed entry as a tree (spec §6 Files; DEC-42, DEC-48).
 
-The list is the tree flattened to what is on screen: a directory's children
-show only while it is expanded, or while the filter finds something in it,
-with the directories above each match. chezmoi's own special files are a group
-at the top, which only viewing and `e` take. The selection and the expanded
-directories are sets of targets that outlive filtering and refreshes; only a
-row on screen that the filter matches is acted on (DEC-48).
+chezmoi's own special files are a group at the top, which only viewing and `e`
+take. How a tree opens, filters and selects is `tree.py`'s.
 """
 
 from __future__ import annotations
@@ -23,7 +19,6 @@ from cheztui.ops import DIRECTION_LABELS, FileEntry, display_target
 from cheztui.special import SpecialFile
 from cheztui.tui import keys
 from cheztui.tui.keys import Key
-from cheztui.tui.views.base import RowList
 from cheztui.tui.views.drift import DIRECTION_STYLES, direction_words
 from cheztui.tui.views.entry import (
     APPLY,
@@ -35,17 +30,11 @@ from cheztui.tui.views.entry import (
     MERGE_SELECTION,
     READD,
     TOGGLE,
-    EntryView,
 )
+from cheztui.tui.views.tree import EXPAND, TreeNode, TreeView
 
 READING = "reading…"
 
-EXPAND = Key(
-    "←/→",
-    "Collapse or expand the directory; ← elsewhere goes to the directory above",
-    (("right", "expand"), ("left", "collapse")),
-    label="Open",
-)
 CONTENTS = Key(
     "v",
     "View a drifted entry's contents, or its diff again",
@@ -88,15 +77,11 @@ _HAS_CONTENTS = frozenset({"file", "symlink", "script"})
 
 
 @dataclass(frozen=True)
-class Node:
+class Node(TreeNode):
     """A line of the tree: a managed entry, a directory above one that isn't, a
     special file, or the special files' group, whose target is the source root."""
 
-    target: Path
-    depth: int
-    entry: FileEntry | None
-    parents: tuple[Path, ...]  # the directories above it, outermost first
-    is_dir: bool
+    entry: FileEntry | None = None
     drifted_below: bool = False
     special: SpecialFile | None = None
     label: str = ""  # what the list shows; empty: the target's name
@@ -136,15 +121,16 @@ def group(root: Path, files: Sequence[SpecialFile]) -> tuple[Node, ...]:
     """The special files under their group, or nothing when there are none."""
     if not files:
         return ()
-    top = Node(root, 0, None, (), is_dir=True, label=GROUP)
+    top = Node(root, 0, (), is_dir=True, label=GROUP)
     return (
         top,
-        *(Node(f.path, 1, None, (root,), False, special=f, label=f.relative) for f in files),
+        *(Node(f.path, 1, (root,), False, special=f, label=f.relative) for f in files),
     )
 
 
-class FilesView(EntryView[Node]):
+class FilesView(TreeView[Node]):
     NAME = "Files"
+    NUMBER = 2
     EMPTY = "nothing is managed"
     KEYS = (
         FIX,
@@ -167,9 +153,6 @@ class FilesView(EntryView[Node]):
 
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
-        self.expanded: set[Path] = set()
-        # While filtering, the directories above a match: worked out once per rebuild.
-        self._above_matches: set[Path] = set()
         # The head's commit line, per source, until the next refresh.
         self.commits: dict[Path, str] = {}
 
@@ -190,15 +173,11 @@ class FilesView(EntryView[Node]):
         else:
             self.show_rows((*special, *tree(entries)), message)
 
-    def key(self, row: Node) -> Path:
-        return row.target
+    def is_entry(self, row: Node) -> bool:
+        return row.entry is not None
 
     def label(self, row: Node) -> str:
-        return row.label or display_target(row.target)
-
-    def _open(self, row: Node) -> bool:
-        """Whether its children are on screen."""
-        return row.target in (self._above_matches if self.filter else self.expanded)
+        return row.label or super().label(row)
 
     def content(self, row: Node) -> Content:
         """Indent, the directory's marker and the name; then the direction and tags
@@ -306,47 +285,8 @@ class FilesView(EntryView[Node]):
         self.commits.clear()
         super().reset_detail()
 
-    def _visible(self) -> tuple[Node, ...]:
-        rows = self.rows or ()
-        if self.filter:
-            matches = [n for n in rows if self._matches(n)]
-            self._above_matches = {p for n in matches for p in n.parents}
-            wanted = {n.target for n in matches} | self._above_matches
-            return tuple(n for n in rows if n.target in wanted)
-        return tuple(n for n in rows if all(p in self.expanded for p in n.parents))
-
-    def _near(self, row: Node) -> tuple[Path, ...]:
-        """A row that left the screen gives the cursor to the closest directory above."""
-        return (row.target, *reversed(row.parents))
-
-    def targets(self) -> list[Node]:
-        """Managed entries only; a row shown as the way to a match isn't selected (DEC-48)."""
-        chosen = [
-            n
-            for n in self.shown
-            if n.entry is not None and n.target in self.selected and self._matches(n)
-        ]
-        if chosen:
-            return chosen
-        row = self.current()
-        return [row] if row is not None and row.entry is not None else []
-
-    def toggle_selected(self) -> None:
-        row = self.current()
-        if row is not None and row.entry is not None:
-            super().toggle_selected()
-
-    # --- Expanding and collapsing ---------------------------------------------------
-
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         row = self.current()
-        # The filter decides which directories are open, so nothing opens or closes under it.
-        if action == "expand":  # also the key bar's, for both keys: a directory, open or not
-            return row is not None and row.is_dir and not self.filter
-        if action == "collapse":  # or up to the directory above, filter or not
-            return row is not None and (
-                bool(row.parents) or (row.is_dir and not self.filter and self._open(row))
-            )
         if action == "toggle_contents":
             entry = row.entry if row is not None else None
             return entry is not None and entry.row is not None and entry.kind in _HAS_CONTENTS
@@ -356,14 +296,11 @@ class FilesView(EntryView[Node]):
         return super().check_action(action, parameters)
 
     def key_label(self, key: Key) -> str:
-        row = self.current()
         if key is TOGGLE:
             return "Diff" if self.rendered else "Rendered"
         if key is CONTENTS and self.rendered:
             return "Diff"
-        if key is EXPAND and row is not None and row.is_dir and self._open(row):
-            return "Close"
-        return key.label
+        return super().key_label(key)
 
     def action_toggle_contents(self) -> None:
         if not self.check_action("toggle_contents", ()):
@@ -411,21 +348,3 @@ class FilesView(EntryView[Node]):
             super().action_edit()
         elif self.can_write("edit"):
             self.cheztui.start_write(lambda: self.cheztui.writes.prepare_special(special))
-
-    def action_expand(self) -> None:
-        row = self.current()
-        if row is not None and row.is_dir and not self._open(row) and not self.filter:
-            self.expanded.add(row.target)
-            self._render_rows()
-
-    def action_collapse(self) -> None:
-        """Close the open directory under the cursor, else go to the one above."""
-        row = self.current()
-        if row is None:
-            return
-        if row.is_dir and not self.filter and row.target in self.expanded:
-            self.expanded.discard(row.target)
-            self._render_rows()
-        elif row.parents:
-            keys_shown = [n.target for n in self.shown]
-            self.query_one(RowList).highlighted = keys_shown.index(row.parents[-1])
