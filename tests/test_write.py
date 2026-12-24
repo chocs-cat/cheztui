@@ -635,9 +635,22 @@ async def test_forget_directory_leaves_externals_out(home: Path):
     # `.d/deep/er` only holds an archive; `.d/ext` is a file external.
     sourced = {"d": "dot_d", "d/plain": "dot_d/plain"}
     holders = {"d/deep": None, "d/deep/er": "dot_d/deep/er"}
+    # The source directory adds its own file inside the `d/omz` archive.
+    own = {
+        "d/omz/custom": "dot_d/omz/custom",
+        "d/omz/custom/mine": "dot_d/omz/custom/encrypted_mine",
+    }
+    sourced |= own
     external = {
         name: f"dot_d/{Path(name).name}"  # made up by chezmoi: not a source
-        for name in ("d/deep/er/arch", "d/deep/er/arch/in", "d/deep/er/arch/in/b", "d/ext")
+        for name in (
+            "d/deep/er/arch",
+            "d/deep/er/arch/in",
+            "d/deep/er/arch/in/b",
+            "d/ext",
+            "d/omz",
+            "d/omz/theirs",
+        )
     }
 
     def reply(argv, env):
@@ -648,6 +661,8 @@ async def test_forget_directory_leaves_externals_out(home: Path):
             listed = external
         elif "--exclude=externals" in words:
             listed = sourced
+        elif "--include=encrypted" in words:
+            listed = {"d/omz/custom/mine": own["d/omz/custom/mine"]}
         elif any(w.startswith("--include") for w in words):
             listed = {}
         else:
@@ -670,12 +685,16 @@ async def test_forget_directory_leaves_externals_out(home: Path):
         ("d", True, None, "src"),
         ("d/deep/er/arch", False, "an external", None),
         ("d/ext", False, "an external", "you"),
+        ("d/omz", False, "an external", None),
+        ("d/omz/custom", True, None, None),
+        ("d/omz/custom/mine", True, None, None),
         ("d/plain", True, None, None),
     ]
+    assert {e.target.name: e.masking for e in plan.entries}["mine"] == ("encrypted",)
     assert [c.targets for c in plan.commands] == [(d,)]
-    assert [Path(p[-1]).name for p in previews(fake)] == ["d", "plain"]
+    assert [Path(p[-1]).name for p in previews(fake)] == ["d", "custom", "mine", "plain"]
     everything = plan.with_selection(e.target for e in plan.entries)
-    assert [e.selected for e in everything.entries] == [True, False, False, True]
+    assert [e.selected for e in everything.entries] == [True, False, False, False, True, True, True]
 
     # A directory that only holds an external has nothing to forget.
     alone = await fake.ops().prepare("forget", [rows[-1]])
@@ -1339,23 +1358,40 @@ async def test_live_forget_directory_leaves_externals(scratch: Scratch):
         f'type = "file"\nurl = "{(scratch.root / "ext").as_uri()}"\n'
         '[".cfg/deep/er/arch"]\n'
         f'type = "archive"\nurl = "{Path(archive).as_uri()}"\nstripComponents = 1\n'
+        '[".cfg/omz"]\n'
+        f'type = "archive"\nurl = "{Path(archive).as_uri()}"\nstripComponents = 1\n'
     )
+    # The source directory adds its own file inside the `.cfg/omz` archive.
+    (scratch.source / "dot_cfg" / "omz" / "custom").mkdir(parents=True)
+    (scratch.source / "dot_cfg" / "omz" / "custom" / "mine").write_text("mine\n")
     scratch.commit_all("a directory with externals")
     scratch.run("apply", "--force")
     (h / ".cfg").chmod(0o700)  # the directory drifts
     cz, rec = recording(scratch)
     ops = live_ops(scratch, cz)
 
+    custom = row(h / ".cfg" / "omz" / "custom", kind="dir", tags=("dir",))
+    inner = await ops.prepare("forget", [custom])
+    assert [str(e.target.relative_to(h)) for e in inner.entries] == [
+        ".cfg/omz/custom",
+        ".cfg/omz/custom/mine",
+    ]
+    rec.calls.clear()
+
     plan = await ops.prepare("forget", [(await live_rows(scratch))[".cfg"]])
     assert [(str(e.target.relative_to(h)), e.excluded) for e in plan.entries] == [
         (".cfg", None),
         (".cfg/deep/er/arch", "an external"),
         (".cfg/ext.txt", "an external"),
+        (".cfg/omz", "an external"),
+        (".cfg/omz/custom", None),
+        (".cfg/omz/custom/mine", None),
         (".cfg/plain", None),
     ]
     assert "-plain" in (plan.entries[-1].diff or "")
     dry = [c[-1] for c in rec.calls if "--dry-run" in c]
-    assert dry == [str(h / ".cfg"), str(h / ".cfg" / "plain")]
+    previewed = (".cfg", ".cfg/omz/custom", ".cfg/omz/custom/mine", ".cfg/plain")
+    assert dry == [str(h / name) for name in previewed]
 
     await run_plan(ops, plan)
     assert not (scratch.source / "dot_cfg").exists()
@@ -1363,6 +1399,7 @@ async def test_live_forget_directory_leaves_externals(scratch: Scratch):
     assert (h / ".cfg" / "plain").read_text() == "plain\n"
     assert (h / ".cfg" / "ext.txt").read_text() == "external\n"
     assert (h / ".cfg" / "deep" / "er" / "arch" / "inside").read_text() == "inside\n"
+    assert (h / ".cfg" / "omz" / "custom" / "mine").read_text() == "mine\n"
 
 
 @requires_chezmoi

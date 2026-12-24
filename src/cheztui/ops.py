@@ -1176,8 +1176,10 @@ class WriteOps:
         They are previewed but not named in the command; a selected row
         under a forgotten directory becomes one of them. An external stays
         managed, so it is listed as left out, an archive or repo as one entry;
-        a directory that only holds externals isn't forgotten either. Tags for
-        added descendants come from chezmoi's metadata (DEC-15), into `tags`.
+        what has a source of its own inside one is forgotten like any other
+        descendant. A directory that only holds externals isn't forgotten
+        either. Tags for added descendants come from chezmoi's metadata
+        (DEC-15), into `tags`.
         """
 
         def is_dir(e: WriteEntry) -> bool:
@@ -1195,6 +1197,8 @@ class WriteOps:
         external = {m.absolute for m in externals.values()}
         # The external itself, never what an archive holds.
         roots = {t for t in external if not any(p in external for p in t.parents)}
+        # A source directory can add entries inside an archive or repo.
+        own = {m.absolute for m in sourced.values()}
         # In `managed` only because an external is below: no source to forget.
         above = {p for t in roots for p in t.parents}
         holders = {
@@ -1214,8 +1218,10 @@ class WriteOps:
             return next((d for d in dirs if target != d and target.is_relative_to(d)), None)
 
         def covered(target: Path) -> bool:
-            """A holder, or inside an external: nothing to list on its own."""
-            return target in holders or any(p in roots for p in target.parents)
+            """A holder, or an external's content: nothing to list on its own."""
+            return target in holders or (
+                target not in own and any(p in roots for p in target.parents)
+            )
 
         rows = {e.target: e for e in entries}
         implied: dict[Path, list[WriteEntry]] = {d: [] for d in dirs}
