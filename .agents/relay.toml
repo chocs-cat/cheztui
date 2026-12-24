@@ -2,11 +2,11 @@
 # repository's last review. Edit `deferred` or `declined` by hand to change
 # what it offers.
 stamp = 1
-source = "https://github.com/johnfoland/relay"
+source = "https://github.com/chocs-cat/relay"
 
 # The highest entry in relay:update's MIGRATIONS.md this repository has been
 # reviewed against.
-level = 13
+level = 14
 
 # Entries (by number) at or below `level` the maintainer put off; later runs
 # offer them again.
