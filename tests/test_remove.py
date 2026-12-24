@@ -203,6 +203,39 @@ async def test_live_what_is_left_out(scratch: Scratch):
     assert (plan.commands, plan.needs_confirmation) == ((), True)
 
 
+OWN_SOURCE = "it would delete chezmoi's source on every machine"
+
+
+@requires_chezmoi
+@pytest.mark.parametrize("linked", ["chezmoi", ".local"])
+async def test_live_the_way_to_a_symlinked_source_is_never_deleted(scratch: Scratch, linked: str):
+    """The source is elsewhere here, but on another machine it may be right there."""
+    setup(scratch)
+    h = scratch.home
+    given = h / ".local" / "share" / "chezmoi"
+    if linked == "chezmoi":
+        given.parent.mkdir(parents=True)
+        given.symlink_to(scratch.source)
+    else:
+        (scratch.root / "disk" / "share").mkdir(parents=True)
+        (scratch.root / "disk" / "share" / "chezmoi").symlink_to(scratch.source)
+        (h / ".local").symlink_to(scratch.root / "disk")
+    cz = scratch.chezmoi()
+    cz.source = given
+    names = (".local", ".local/share", ".local/share/chezmoi")
+    before = snapshot(scratch)
+    plan = await live_ops(scratch, cz).prepare_remove(rows(h, *names, ".link"))
+    through = "reached through a symlink: ~/.local"
+    below = OWN_SOURCE if linked == "chezmoi" else through
+    assert excluded(plan) == {
+        ".local": OWN_SOURCE,
+        ".local/share": below,
+        ".local/share/chezmoi": below,
+        ".link": None,
+    }
+    assert snapshot(scratch) == before
+
+
 @requires_chezmoi
 async def test_live_chezmois_own_source_is_never_deleted(scratch: Scratch):
     """chezmoi would do as the rule says (DEC-54)."""
@@ -213,13 +246,21 @@ async def test_live_chezmois_own_source_is_never_deleted(scratch: Scratch):
     shutil.copytree(scratch.source, inside)
     (inside / "notes").write_text("x\n")
     (h / ".way").symlink_to(".local")
-    for source in (inside, h / ".way" / "src"):
+    (h / ".by").symlink_to(".way")
+    (h / ".other").symlink_to(".far")
+    for source in (inside, h / ".way" / "src", h / ".by" / "src"):
         cz = scratch.chezmoi()
         cz.source = source
-        plan = await live_ops(scratch, cz).prepare_remove(rows(h, ".local", ".way", ".local/src"))
-        why = "it would delete chezmoi's source on every machine"
-        # The link itself holds nothing: removing it deletes only the link.
-        assert excluded(plan) == {".local": why, ".local/src": why, ".way": None}
+        names = (".local", ".way", ".local/src", ".other")
+        plan = await live_ops(scratch, cz).prepare_remove(rows(h, *names))
+        # A link chezmoi isn't told to go through is only a link.
+        way = OWN_SOURCE if source != inside else None
+        assert excluded(plan) == {
+            ".local": OWN_SOURCE,
+            ".local/src": OWN_SOURCE,
+            ".way": way,
+            ".other": None,
+        }
     everything = ops.UnmanagedEntry(h, "dir")
     plan = await live_ops(scratch).prepare_remove([everything])
     assert plan.commands == ()

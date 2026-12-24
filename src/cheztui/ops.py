@@ -3453,16 +3453,52 @@ def _deleted_by_a_rule(target: Path, removed: Collection[Path]) -> str:
 
 def _holds_the_source(target: Path, pf: Preflight) -> str | None:
     """Why no rule may delete `target`: chezmoi obeys one that deletes its own
-    source, or the whole destination (DEC-54)."""
+    source, or the whole destination (DEC-54).
+
+    The way to the source counts as chezmoi is given it, symlinks included: on
+    another machine, the same path may be the source itself.
+    """
     if target == pf.dest_dir:
         return "the whole destination"
-    real = os.path.realpath
-    path = Path(real(target.parent)) / target.name  # a symlink is deleted, not followed
+    # By identity: the path chezmoi is given may differ in case from the one on disk.
+    above = {_identity(p) for p in Path(os.path.realpath(target.parent), "x").parents}
     for own in (pf.source_dir, pf.working_tree):
-        source = Path(real(own))
-        if source.is_relative_to(path) or path.is_relative_to(source):
+        if _identity(target) in _way_to(own) or _identity(Path(os.path.realpath(own))) in above:
             return "it would delete chezmoi's source on every machine"
     return None
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    try:
+        found = path.lstat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def _way_to(path: Path) -> set[tuple[int, int]]:
+    """Everything passed through to reach `path`, itself included: each directory,
+    each symlink, and the way to what it points at."""
+    way = set()
+    at, links = Path("/"), 0
+    left = list(reversed(path.parts))
+    while left:
+        part = left.pop()
+        if part == "..":
+            at = at.parent
+            continue
+        at /= part
+        identity = _identity(at)
+        if identity is None:
+            break
+        way.add(identity)
+        if at.is_symlink():
+            links += 1
+            if links > 40:  # a loop; the system gives up there too
+                break
+            left += reversed(at.readlink().parts)
+            at = at.parent
+    return way
 
 
 def _special_files(directory: Path) -> list[Path]:
