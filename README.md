@@ -147,6 +147,18 @@ and `exact` isn't offered for a directory holding a pipe or a socket: either
 would leave chezmoi stuck. `i` ignores the entry instead. The view scans only while it
 is showing; `g` scans again.
 
+`X`, in help and the palette, is for something no machine should keep: it adds a
+rule to `.chezmoiremove`, and every machine deletes its copy on its next apply, a
+directory with everything in it. Nothing is deleted yet: here the entry moves to
+Drift, where applying it deletes it, and apply all leaves it unticked. chezmoi's
+own source is never taken. To change your mind, take the rule out of
+`.chezmoiremove` with `e` in the Files view.
+
+Under the tree are the ignore rules in effect on this machine, each with the
+`.chezmoiignore` it comes from. `u` takes one out, or every selected one, after a
+preview; what it hid is then managed, or listed as unmanaged, again. A rule that
+a template computes, or that is there twice, is left out: edit the file instead.
+
 ### Scripted edits
 
 `edit` takes one managed regular file and a JSON ops spec (a file, or `--ops -`

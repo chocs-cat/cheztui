@@ -29,7 +29,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypeVar
 
 from textual import events
 from textual.app import App, ComposeResult, SuspendNotSupported
@@ -55,6 +55,7 @@ from cheztui.tui.widgets.confirm import PreviewModal
 from cheztui.tui.widgets.picker import AttributePicker, FlagPicker
 
 THEMES = frozenset(BUILTIN_THEMES)  # the themes `ui.theme` may name (spec §9)
+Found = TypeVar("Found")
 READING = "reading chezmoi…"
 LOOKING = "looking for what isn't managed…"  # Adopt's own read
 BLOCKED = "the source tree has uncommitted changes"
@@ -650,23 +651,26 @@ class CheztuiApp(App[None]):
         view = self.query_one(AdoptView)
         masker = Masker(self.settings.secrets, Path("/"))
 
-        async def read() -> ops.Unmanaged:
-            if not self._version_ok:
-                await self.chezmoi.check_version()
-            return await ops.read_adopt(self.chezmoi, self._adopt, view.opened_dirs)
+        async def attempt(read: Awaitable[Found]) -> Found | ChezmoiError:
+            try:
+                return await ops.sanitized(read, masker, whole=False)
+            except ChezmoiError as e:
+                return e
 
-        found, error = None, None
-        try:
-            found = await ops.sanitized(read(), masker, whole=False)
-        except ChezmoiError as e:
-            error = e
+        found = rules = None
+        if not self._version_ok:
+            checked = await attempt(self.chezmoi.check_version())
+            if isinstance(checked, ChezmoiError):
+                found = rules = checked
+        if found is None or rules is None:
+            found, rules = await asyncio.gather(
+                attempt(ops.read_adopt(self.chezmoi, self._adopt, view.opened_dirs)),
+                attempt(ops.ignore_rules(self.chezmoi, self.settings.secrets)),
+            )
         if look_id != self._look_id or self.closing:
             return
         self.looking = False
-        if found is not None:
-            view.show_found(found, {d: view.failure(e) for d, e in found.failed.items()})
-        elif error is not None:
-            view.show_message(f"✗ {view.failure(error)}")
+        view.show_found(found, rules)
         if self._line == LOOKING:
             self.set_log_line("")
         self._render_key_bar()

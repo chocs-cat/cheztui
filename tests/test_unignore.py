@@ -279,6 +279,20 @@ async def test_live_someone_elses_change_is_left_alone(
         await unreadable()
         return ops._Stopped("no", "", "")
 
+    read = write._read_rules
+
+    async def just_before(*args):  # while chezmoi renders the file, before the write
+        rules = await read(*args)
+        file.write_text("x\ny\ntheirs\n")
+        return rules
+
+    with monkeypatch.context() as patch:
+        patch.setattr(write, "_read_rules", just_before)
+        done = await ran(write, plan)
+    assert (done.outcome, done.error) == ("refused", ".chezmoiignore changed after the preview")
+    assert file.read_text() == "x\ny\ntheirs\n"
+    file.write_text("x\ny\n")
+
     monkeypatch.setattr(write, "_unreadable", meanwhile)
     done = await ran(write, plan)
     assert done.commit is None

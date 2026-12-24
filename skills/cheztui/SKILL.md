@@ -204,7 +204,8 @@ aren't in cheztui's CLI yet: use chezmoi's own commands (`chezmoi forget`,
 `chezmoi destroy`, `chezmoi chattr`; for a rename, `chezmoi forget` the old
 path and `cheztui add` the new one). A user at the keyboard can forget, destroy,
 ignore and change attributes, with a preview, and edit chezmoi's special files,
-in the TUI's Files view (`cheztui`, then `2`). chezmoi may commit and push the whole
+in the TUI's Files view (`cheztui`, then `2`), and take an ignore rule out or
+have every machine delete an unmanaged file in its Adopt view (`6`). chezmoi may commit and push the whole
 source tree at once, so first check the tree is clean, and stop on stray files
 as above:
 

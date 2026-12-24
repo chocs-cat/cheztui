@@ -258,6 +258,25 @@ async def test_live_what_changes_during_the_preview(scratch: Scratch):
 
 
 @requires_chezmoi
+async def test_live_a_rules_file_that_changes_just_before_the_write(
+    scratch: Scratch, monkeypatch: pytest.MonkeyPatch
+):
+    file = setup(scratch)
+    write = live_ops(scratch)
+    plan = await remove(write, scratch, ".file")
+    removed = write._removed
+
+    async def meanwhile():
+        file.write_text("theirs\n")
+        return await removed()
+
+    monkeypatch.setattr(write, "_removed", meanwhile)
+    done = await ran(write, plan)
+    assert (done.outcome, done.error) == ("refused", ".chezmoiremove changed after the preview")
+    assert file.read_text() == "theirs\n"
+
+
+@requires_chezmoi
 async def test_live_a_dry_run_writes_nothing(scratch: Scratch):
     setup(scratch)
     before = snapshot(scratch)

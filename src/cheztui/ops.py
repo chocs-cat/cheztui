@@ -2687,6 +2687,12 @@ class WriteOps:
         check says so, or can't tell."""
         failed = CommandResult(command, "failed")
         try:
+            # chezmoi was asked something since `old` was read; nothing is from here on.
+            if _rules_file(file) != old:
+                return _refused(command, f"{file.name} changed after the preview")
+        except OSError as e:
+            return _refused(command, f"can't use {file.name}: {mask(e.strerror or str(e))}")
+        try:
             file.write_bytes(new)
             stopped = await check()
         except (ChezmoiError, OSError) as e:

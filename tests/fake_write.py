@@ -133,6 +133,8 @@ class FakeWrite:
             done = reply(call, env)
             if done is not None:
                 return done
+        if subcommand(call) == ("execute-template",):
+            return Completed(call, 0, stdin or b"", b"")  # as if it held no template action
         return self.chezmoi_default(call)
 
     def chezmoi_default(self, call: tuple[str, ...]) -> Completed:

@@ -589,13 +589,15 @@ unmanaged entries, and the ignore rules in effect.
 - **Ignore rules** (DEC-45): each pattern of every `.chezmoiignore` in the
   source, as rendered on this machine, with the file it comes from. cheztui
   doesn't match patterns itself, so it doesn't list what each rule hides.
-  Patterns are shown as chezmoi reads them, without comments, those starting
+  They are listed under the unmanaged tree; with no ignore file, there is no
+  section. Patterns are shown as chezmoi reads them, without comments, those starting
   with `!` included, and masked like the file's body. A file is rendered with
   `chezmoi execute-template`, where `.chezmoi.sourceFile` isn't the file's own
   path. The rules of a file that calls a password-manager function are masked
   whole. One that doesn't render shows its error in its place.
-- **Detail:** size, mode and a file's contents, read from disk and masked by
-  the line-level rules and `always_mask`, whose globs match its real path too.
+- **Detail:** for a rule, its file's own text, masked as in Files. For an entry,
+  size, mode and a file's contents, read from disk and masked by the line-level
+  rules and `always_mask`, whose globs match its real path too.
   Only a regular file is read, and one
   past 256 KiB isn't shown.
 - **Keys**, which act on the selection as Files' do (DEC-48): `a` add (flag
@@ -644,6 +646,7 @@ unmanaged entries, and the ignore rules in effect.
   is showing, so a slow scan never delays the other views. After a refresh it
   missed, or a cancelled read, showing the view reads again. A failed read
   shows only here, and a directory that can't be listed only on its own line.
+  Either section failing leaves the other.
   The roots are not watched.
 
 ### 7 · Secrets & Encryption
