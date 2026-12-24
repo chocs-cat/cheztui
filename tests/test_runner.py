@@ -2,11 +2,13 @@
 
 import asyncio
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from cheztui.runner import run_subprocess
+from cheztui.runner import run, run_subprocess
 
 
 async def test_returns_exit_code_and_output():
@@ -61,3 +63,47 @@ async def test_cancelling_kills_the_child(tmp_path):
         await task
     # run_subprocess waited for the child, so it is reaped, not a zombie.
     assert not _alive(pid)
+
+
+# Reads started beside one that fails, which are still starting when it does.
+_FAILING = """
+import asyncio, sys
+from cheztui.runner import run, run_subprocess
+
+async def fail(turns):
+    for _ in range(turns):
+        await asyncio.sleep(0)
+    raise RuntimeError("the read failed")
+
+async def main(turns):
+    await asyncio.gather(fail(turns), *(run_subprocess(["sleep", "300"]) for _ in range(3)))
+
+for turns in range(6):
+    try:
+        run(main(turns))
+    except RuntimeError as e:
+        print(e)
+"""
+
+
+def test_a_failure_while_other_processes_start_is_reported():
+    # In a process of its own: unfixed, it hangs on Python 3.11 to 3.13 (#93).
+    done = subprocess.run(
+        [sys.executable, "-P", "-c", _FAILING], capture_output=True, text=True, timeout=60
+    )
+    assert (done.stdout, done.stderr) == ("the read failed\n" * 6, "")
+
+
+def test_run_ends_the_processes_left_behind(tmp_path):
+    pidfile = tmp_path / "pid"
+
+    async def main() -> asyncio.Task[object]:
+        command = f'echo $$ > "{pidfile}"; exec sleep 300'
+        left = asyncio.create_task(run_subprocess(["sh", "-c", command]))
+        while not (pidfile.exists() and pidfile.read_text().strip()):
+            await asyncio.sleep(0.01)
+        return left
+
+    left = run(main())
+    assert left.cancelled()
+    assert not _alive(int(pidfile.read_text()))

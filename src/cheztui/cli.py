@@ -19,7 +19,6 @@ read failed (DEC-25), or a git read in edit's or add's pre-flight (DEC-41).
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import sys
 from collections.abc import Callable, Sequence
@@ -29,6 +28,7 @@ from cheztui import __version__, config, ops
 from cheztui.chezmoi import Chezmoi, ChezmoiError
 from cheztui.edit import SpecError, parse_spec
 from cheztui.git import GitError
+from cheztui.runner import run
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_CHEZMOI = 0, 1, 2, 3
 
@@ -365,9 +365,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command in ("edit", "add"):
-        return asyncio.run(_write(args))
+        return run(_write(args))
     if args.command is not None:
-        return asyncio.run(_read(args))
+        return run(_read(args))
     if not _on_terminal():
         parser.print_help()
         return EXIT_OK
@@ -398,7 +398,7 @@ def _tui(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
     )
     try:
-        CheztuiApp(settings, chezmoi).run()
+        run(CheztuiApp(settings, chezmoi).run_async())
     except KeyboardInterrupt:
         return 130
     return EXIT_OK
