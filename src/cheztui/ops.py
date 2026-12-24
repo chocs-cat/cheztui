@@ -39,7 +39,7 @@ from cheztui.chezmoi import (
     ManagedEntry,
     StatusRow,
 )
-from cheztui.config import Config, SecretsConfig
+from cheztui.config import AdoptConfig, Config, SecretsConfig
 from cheztui.edit import Spec, SpecError, apply_spec, sha256, split_lines, unified_diff
 from cheztui.git import Commit, Git, GitError, GitFailed
 from cheztui.runner import Completed, Runner, run_subprocess
@@ -394,6 +394,104 @@ def sharing(chezmoi: Chezmoi) -> Chezmoi:
         return await calls[key]
 
     return replace(chezmoi, runner=run)
+
+
+# --- What isn't managed (spec §6 Adopt, §7 `unmanaged`) -------------------------
+
+
+UnmanagedKind = Literal["file", "dir", "symlink", "other"]
+
+
+@dataclass(frozen=True)
+class UnmanagedEntry:
+    """Something chezmoi doesn't manage; a directory with nothing managed in it is one entry."""
+
+    target: Path
+    kind: UnmanagedKind  # `other`: a pipe, a socket or a device, which chezmoi can't add
+
+
+class PathError(Exception):
+    """A path given, or an `adopt.roots` entry, that can't be looked under (CLI exit 2)."""
+
+
+def adopt_roots(adopt: AdoptConfig, dest_dir: Path) -> tuple[Path, ...]:
+    """`adopt.roots` that exist, `~` being the destination (spec §9, DEC-26)."""
+    roots = []
+    for text in adopt.roots:
+        path = dest_dir if text == "~" else dest_dir / text.removeprefix("~/")
+        path = Path(os.path.normpath(path))
+        if not path.is_relative_to(dest_dir):
+            raise PathError(f"adopt.roots: {text} is outside {display_target(dest_dir)}")
+        if os.path.lexists(path):
+            roots.append(path)
+    return tuple(roots)
+
+
+def _given_roots(paths: Sequence[str | Path], dest_dir: Path) -> tuple[Path, ...]:
+    """The command line's paths, which unlike a configured root must exist (spec §7)."""
+    roots = tuple(map(normalize_target, paths))
+    for path in roots:
+        if not path.is_relative_to(dest_dir):
+            raise PathError(f"{display_target(path)} is outside {display_target(dest_dir)}")
+        if not os.path.lexists(path):
+            raise PathError(f"{display_target(path)} doesn't exist")
+    return roots
+
+
+def unmanaged_kind(target: Path) -> UnmanagedKind | None:
+    """What is on disk at `target`, a symlink not followed, or None when nothing is."""
+    try:
+        mode = os.lstat(target).st_mode
+    except OSError:
+        return None
+    if stat.S_ISLNK(mode):
+        return "symlink"
+    if stat.S_ISDIR(mode):
+        return "dir"
+    return "file" if stat.S_ISREG(mode) else "other"
+
+
+def _unmanaged_entries(listed: Iterable[Path]) -> tuple[UnmanagedEntry, ...]:
+    """The paths chezmoi listed, by path in code-point order, each once.
+
+    Overlapping paths make chezmoi list a directory and something in it; the
+    directory covers both.
+    """
+    kinds = {path: unmanaged_kind(path) for path in listed}
+    dirs = {path for path, kind in kinds.items() if kind == "dir"}
+    return tuple(
+        UnmanagedEntry(path, kind)
+        for path, kind in sorted(kinds.items(), key=lambda item: str(item[0]))
+        if kind is not None and not any(p in dirs for p in path.parents)
+    )
+
+
+async def unmanaged(
+    chezmoi: Chezmoi, adopt: AdoptConfig, paths: Sequence[str | Path] = ()
+) -> tuple[UnmanagedEntry, ...]:
+    """What chezmoi doesn't manage under `paths`, else under `adopt.roots`."""
+    dest_dir = (await chezmoi.dump_config()).dest_dir
+    roots = _given_roots(paths, dest_dir) if paths else adopt_roots(adopt, dest_dir)
+    return _unmanaged_entries(await chezmoi.unmanaged(*roots))
+
+
+async def unmanaged_children(chezmoi: Chezmoi, directory: Path) -> tuple[UnmanagedEntry, ...]:
+    """What is directly in an unmanaged directory, less what chezmoi ignores.
+
+    chezmoi lists such a directory as one entry, so its children come from
+    disk, and chezmoi is asked about each by name.
+    """
+
+    def children() -> list[Path]:
+        with os.scandir(directory) as found:
+            return [Path(child.path) for child in found]
+
+    try:
+        listed = await asyncio.to_thread(children)
+    except OSError as e:
+        raise ChezmoiError(f"can't list {display_target(directory)}: {e.strerror}") from e
+    kept = set(await chezmoi.unmanaged(*listed))
+    return _unmanaged_entries(path for path in listed if path in kept)
 
 
 def target_size(target: Path) -> int | None:

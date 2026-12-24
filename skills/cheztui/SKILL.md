@@ -21,6 +21,7 @@ the result is JSON on stdout, notes and warnings go to stderr.
 ```sh
 cheztui status --json     # what drifted, which side changed, the fix
 cheztui files --json      # everything chezmoi manages
+cheztui unmanaged ~/.config --json  # what it doesn't manage there
 cheztui verify --json     # does every target match its source?
 ```
 
@@ -36,6 +37,11 @@ come from `tmpl`, `enc`, `exec`, `link`, `ext`, `dir`. `files` gives
 `symlink`, `script` or `remove` (a `.chezmoiremove` rule deletes it), and
 `drift` is the entry's `direction` in `status`, or `null` when in sync.
 chezmoi's own special files (`.chezmoiignore` and the rest) aren't listed.
+`unmanaged` gives `{"unmanaged": [{target, kind}]}`, `kind` being `file`,
+`dir`, `symlink` or `other` (a pipe or a socket, which can't be added). A
+directory with nothing managed in it is one entry, and what chezmoi ignores
+isn't listed. With no path it looks under the user's `adopt.roots`; a path that
+doesn't exist or is outside the home directory exits 2.
 `verify` gives
 `{"verified": bool, "failing": [target, …]}` and exits 1 when not verified.
 

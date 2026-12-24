@@ -52,7 +52,18 @@ class SecretsConfig:
     always_mask: tuple[str, ...] = ("~/.netrc", "~/.ssh/id_*", "**/.env")
 
 
-_TABLES = {"ui": UiConfig, "refresh": RefreshConfig, "secrets": SecretsConfig}
+@dataclass(frozen=True)
+class AdoptConfig:
+    # Raw too: `~` is chezmoi's destination, which the config doesn't know.
+    roots: tuple[str, ...] = ("~/.config", "~/.local/bin", "~/.ssh")
+
+
+_TABLES = {
+    "ui": UiConfig,
+    "refresh": RefreshConfig,
+    "secrets": SecretsConfig,
+    "adopt": AdoptConfig,
+}
 
 # The settings `Config.set` takes: the ones the settings screen edits in place.
 SCALAR_KEYS = (
@@ -107,6 +118,10 @@ def _check(key: str, value: object) -> Any:
                             f"{key}[{i}] is not a valid regular expression: {e}"
                         ) from None
             return tuple(value)
+        case "adopt.roots":
+            if not (isinstance(value, list) and all(isinstance(v, str) and v for v in value)):
+                raise ValueError(f"{key} must be a list of non-empty strings")
+            return tuple(value)
         case _:
             raise KeyError(key)
     return value
@@ -134,6 +149,7 @@ class Config:
     ui: UiConfig = dataclasses.field(default_factory=UiConfig)
     refresh: RefreshConfig = dataclasses.field(default_factory=RefreshConfig)
     secrets: SecretsConfig = dataclasses.field(default_factory=SecretsConfig)
+    adopt: AdoptConfig = dataclasses.field(default_factory=AdoptConfig)
     doc: TOMLDocument = dataclasses.field(default_factory=tomlkit.document, repr=False)
 
     def set(self, key: str, value: object) -> None:
@@ -210,5 +226,6 @@ def load(path: Path | None = None) -> Config:
         ui=_section(path, "ui", data.get("ui")),
         refresh=_section(path, "refresh", data.get("refresh")),
         secrets=_section(path, "secrets", data.get("secrets")),
+        adopt=_section(path, "adopt", data.get("adopt")),
         doc=doc,
     )

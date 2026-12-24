@@ -900,7 +900,7 @@ line in it (§11).
 when `XDG_CONFIG_HOME` is set and not empty). A missing file means the
 defaults below; cheztui creates the file only when the settings screen
 saves. Each table arrives with the feature that reads it: v0.1 reads `[ui]`,
-`[refresh]` and `[secrets]`.
+`[refresh]` and `[secrets]`, v0.2 `[adopt]`.
 
 - An unknown key or table is kept and ignored.
 - A file that can't be read or isn't valid TOML, or a known value of the wrong

@@ -13,7 +13,8 @@ chezmoi made. A `--json` CLI covers the same ground for scripts and coding
 agents, including `cheztui edit` for safe scripted edits to managed files.
 
 **Status:** v0.1 is the Drift view and the agent CLI (`status`, `verify`,
-`edit`, `add`); v0.2 is adding the Files view (and `cheztui files`) and Adopt.
+`edit`, `add`); v0.2 is adding the Files view (and `cheztui files`) and Adopt
+(and `cheztui unmanaged`).
 The other views in [docs/spec.md](docs/spec.md) arrive with the later
 [milestones](https://github.com/chocs-cat/cheztui/milestones).
 
@@ -52,6 +53,8 @@ cheztui status            # what drifted, which side changed, and the fix
 cheztui status --json     # the same rows as JSON, for scripts and agents
 cheztui files             # everything chezmoi manages, with kind, tags and drift
 cheztui files --json
+cheztui unmanaged         # what chezmoi doesn't manage yet, under adopt.roots
+cheztui unmanaged ~/.config/nvim --json         # or under the paths given
 cheztui verify            # ✓ verify, or ✗ verify and the failing targets (exit 1)
 cheztui verify --json
 cheztui edit ~/.zshrc --ops ops.json --dry-run  # preview source-text changes
@@ -74,6 +77,11 @@ flags go before the command and are passed to every chezmoi call:
 `--destination PATH`. Exit codes: `0` ok, `1` refused, failed or not verified, `2` usage or
 config error, `3` chezmoi missing, too old (cheztui needs 2.60 or later) or
 failing, or, for `edit` and `add`, git failing in chezmoi's source repo.
+
+`unmanaged` looks under `adopt.roots` in `~/.config/cheztui/config.toml`
+(`~/.config`, `~/.local/bin` and `~/.ssh` by default; one that doesn't exist is
+skipped). A directory with nothing managed in it is one line, and ignored files
+aren't listed.
 
 ### The TUI
 
