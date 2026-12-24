@@ -144,9 +144,9 @@ state reset, external refresh, edit, update) goes through one path (DEC-8):
    auto-commits a dirty tree even on a `--dry-run` of a command that writes
    the source.
 2. **Preview modal.** The exact command, the targets, and a masked dry-run
-   result per target. Apply and forget run with `--force`, in the dry run and
-   for real: the modal is the confirmation, and without `--force` chezmoi
-   stops to ask, which fails under `--no-tty` (DEC-16).
+   result per target. Apply, forget and destroy run with `--force`, in the dry
+   run and for real: the modal is the confirmation, and without `--force`
+   chezmoi stops to ask, which fails under `--no-tty` (DEC-16).
 3. **Confirm.** Enter runs; Esc cancels. A destroy also has to be typed
    (*Destroy* below).
 4. **Result.** The outcome, the commit chezmoi made (the source repo's `HEAD`
