@@ -155,7 +155,7 @@ async def test_before_the_first_read_finishes(tmp_path):
         await pilot.pause()
         assert header(app) == ("cheztui", "")
         assert text(app, "#log-line") == "reading chezmoi…"
-        assert text(app, "#tabs").strip() == "1 Drift"
+        assert text(app, "#tabs").strip() == "1 Drift   2 Files"
         assert listed(app) == []
         release.set()
         await settled(pilot)
@@ -166,18 +166,18 @@ async def test_before_the_first_read_finishes(tmp_path):
 # --- Tabs (DEC-20) ---------------------------------------------------------------
 
 
-async def test_the_one_tab_counts_drift_rows(tmp_path):
+async def test_the_drift_tab_counts_drift_rows(tmp_path):
     app = make_app(FakeChezmoi.drifted(), tmp_path)
     async with app.run_test() as pilot:
         await settled(pilot)
-        assert text(app, "#tabs").strip() == "1 Drift 6"
+        assert text(app, "#tabs").strip() == "1 Drift 6   2 Files"
 
 
 async def test_the_tab_has_no_count_in_sync(tmp_path):
     app = make_app(FakeChezmoi.in_sync(), tmp_path)
     async with app.run_test() as pilot:
         await settled(pilot)
-        assert text(app, "#tabs").strip() == "1 Drift"
+        assert text(app, "#tabs").strip() == "1 Drift   2 Files"
         assert listed(app) == ["✓ in sync"]
 
 
@@ -187,7 +187,7 @@ async def test_missing_views_numbers_do_nothing(tmp_path):
     async with app.run_test() as pilot:
         await settled(pilot)
         before = (len(fake.log), header(app), text(app, "#tabs"), listed(app))
-        for key in "2345678901":
+        for key in "345678901":
             await pilot.press(key)
         await settled(pilot)
         assert (len(fake.log), header(app), text(app, "#tabs"), listed(app)) == before
@@ -208,7 +208,7 @@ async def test_a_failed_status_clears_the_list(tmp_path):
         assert text(app, "#log-line") == message
         assert styles(app, "#log-line") == ["$error"]
         assert listed(app) == [message]
-        assert text(app, "#tabs").strip() == "1 Drift"
+        assert text(app, "#tabs").strip() == "1 Drift   2 Files"
         # The header's own read succeeded; the verify badge goes with the Drift data.
         assert header(app) == ("cheztui • /scratch/source", "master ↑1 ↓2   clean")
 
@@ -254,7 +254,7 @@ async def test_chezmoi_too_old_leaves_everything_blank(tmp_path):
         await settled(pilot)
         assert header(app) == ("cheztui", "")
         assert listed(app) == []
-        assert text(app, "#tabs").strip() == "1 Drift"
+        assert text(app, "#tabs").strip() == "1 Drift   2 Files"
         assert text(app, "#log-line") == (
             "✗ chezmoi 2.59.0 is too old: cheztui needs 2.60.0 or later"
         )
@@ -424,7 +424,7 @@ async def test_a_successful_read_clears_an_earlier_error(tmp_path):
         await pilot.press("g")
         await settled(pilot)
         assert text(app, "#log-line") == ""
-        assert text(app, "#tabs").strip() == "1 Drift 6"
+        assert text(app, "#tabs").strip() == "1 Drift 6   2 Files"
 
 
 async def test_q_quits(tmp_path):

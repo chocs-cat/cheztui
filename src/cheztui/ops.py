@@ -2,7 +2,9 @@
 
 The Drift model (spec §6 Drift; DEC-14, DEC-15): `drift()` reads chezmoi
 and `build_drift()` turns the reads into rows. `build_drift` does no I/O,
-so the unit tests and the TUI's fake runner share it.
+so the unit tests and the TUI's fake runner share it. The managed list
+(`files()`, `build_files()`) is the same pair for every entry (spec §6
+Files).
 
 The write path (spec §5 Write flow; DEC-8, DEC-27 to DEC-30): `WriteOps`
 runs the pre-flight, prepares masked plans and executes them, returning
@@ -38,10 +40,11 @@ from cheztui.chezmoi import (
 from cheztui.config import Config, SecretsConfig
 from cheztui.edit import Spec, SpecError, apply_spec, sha256, split_lines, unified_diff
 from cheztui.git import Commit, Git, GitError, GitFailed
-from cheztui.runner import Runner, run_subprocess
+from cheztui.runner import Completed, Runner, run_subprocess
 from cheztui.secrets import Masker, calls_secret_function
 
 Direction = Literal["you", "src", "both", "run"]
+Kind = Literal["file", "dir", "symlink", "script", "remove"]
 Fix = Literal["apply", "re-add", "merge"]
 
 # The Drift view's words for each direction (spec §4, §6).
@@ -122,8 +125,8 @@ def _unchanged_in_source(
                 and entry.perm == state.mode & 0o777
             )
         case _:
-            # dump gives only file, dir, symlink and script, and a script row
-            # is `run`; anything else has nothing spec §6 says to compare.
+            # A script row is `run`, and a `git-repo` external (`command`) has
+            # no status row; neither has anything spec §6 says to compare.
             return False
 
 
@@ -175,21 +178,36 @@ def _tags(
     return tuple(tag for tag in _TAG_ORDER if tag in tags)
 
 
+def _source(entry: ManagedEntry | None, sourced: Mapping[str, ManagedEntry]) -> Path | None:
+    """The entry's source path, or None when it has none of its own (spec §7, DEC-47).
+
+    chezmoi gives a path that doesn't exist for an external, what it unpacks
+    and a directory that only holds one, so what has a source comes from
+    `managed --exclude=externals` (`sourced`), never from looking for the
+    file. A `.chezmoiremove` target is listed with no relative source.
+    """
+    if entry is None or not entry.source_relative or entry.relative not in sourced:
+        return None
+    return entry.source_absolute
+
+
 def build_drift(
     status: Sequence[StatusRow],
     managed: Mapping[str, ManagedEntry],
     templates: Mapping[str, ManagedEntry],
     encrypted: Mapping[str, ManagedEntry],
     externals: Mapping[str, ManagedEntry],
+    sourced: Mapping[str, ManagedEntry],
     dump: Mapping[str, DumpEntry],
     entry_state: Mapping[Path, EntryState],
     raw: Mapping[Path, bytes] | None = None,
 ) -> Drift:
     """Turn chezmoi's reads into Drift rows (spec §6 Drift).
 
-    `managed` and the `--include` lists and `dump` are keyed by the relative
-    target, `status` and `entry_state` by the absolute one; `managed` joins
-    them. `raw` holds `chezmoi cat`'s bytes for the rows `needs_cat` names.
+    `managed`, its `--include` lists, `sourced` (`managed --exclude=externals`)
+    and `dump` are keyed by the relative target, `status` and `entry_state` by
+    the absolute one; `managed` joins them. `raw` holds `chezmoi cat`'s bytes
+    for the rows `needs_cat` names.
     """
     raw = raw or {}
     by_absolute = {m.absolute: m for m in managed.values()}
@@ -207,8 +225,7 @@ def build_drift(
         rows.append(
             DriftRow(
                 target=row.target,
-                # A `.chezmoiremove` target is in `managed` with no source path.
-                source=m.source_absolute if m is not None and m.source_relative else None,
+                source=_source(m, sourced),
                 direction=direction,
                 default_fix=fix,
                 columns=row.columns,
@@ -221,19 +238,29 @@ def build_drift(
     return Drift(tuple(rows))
 
 
+_Listed = dict[str, ManagedEntry]
+
+
+async def _managed_lists(chezmoi: Chezmoi) -> tuple[_Listed, _Listed, _Listed, _Listed, _Listed]:
+    """The `managed` lists Drift and Files both read: everything, the templates,
+    the encrypted, the externals, and everything but the externals (DEC-47)."""
+    return await asyncio.gather(
+        chezmoi.managed(),
+        chezmoi.managed(["templates"]),
+        chezmoi.managed(["encrypted"]),
+        chezmoi.managed(["externals"]),
+        chezmoi.managed(exclude=["externals"]),
+    )
+
+
 async def drift(chezmoi: Chezmoi) -> Drift:
     """Read chezmoi and build the Drift model; with no drift, `status` is the only call."""
     status = [row for row in await chezmoi.status() if row.second != " "]
     if not status:
         return Drift()
     targets = [row.target for row in status]
-    managed, templates, encrypted, externals, dump, entry_state = await asyncio.gather(
-        chezmoi.managed(),
-        chezmoi.managed(["templates"]),
-        chezmoi.managed(["encrypted"]),
-        chezmoi.managed(["externals"]),
-        chezmoi.dump(targets),
-        chezmoi.entry_state(),
+    (managed, templates, encrypted, externals, sourced), dump, entry_state = await asyncio.gather(
+        _managed_lists(chezmoi), chezmoi.dump(targets), chezmoi.entry_state()
     )
     by_absolute = {m.absolute: m.relative for m in managed.values()}
     to_cat = [
@@ -242,7 +269,144 @@ async def drift(chezmoi: Chezmoi) -> Drift:
         if row.target in by_absolute and needs_cat(row, dump.get(by_absolute[row.target]))
     ]
     raw = dict(zip(to_cat, await asyncio.gather(*map(chezmoi.cat, to_cat)), strict=True))
-    return build_drift(status, managed, templates, encrypted, externals, dump, entry_state, raw)
+    return build_drift(
+        status, managed, templates, encrypted, externals, sourced, dump, entry_state, raw
+    )
+
+
+# --- The managed list (spec §6 Files, §7 `files`; DEC-15, DEC-47) ------------
+
+
+@dataclass(frozen=True)
+class FileEntry:
+    """One managed entry, as `cheztui files` and the Files view list it."""
+
+    target: Path
+    relative: str  # under the destination, `/`-separated
+    source: Path | None
+    kind: Kind
+    tags: tuple[str, ...]
+    row: DriftRow | None = None  # its Drift row, when it has drifted
+
+    @property
+    def drift(self) -> Direction | None:
+        return self.row.direction if self.row is not None else None
+
+
+# What an action takes: a Drift row, or a managed entry, which Files also
+# lists when it is in sync (spec §6 Files; DEC-42, DEC-48).
+ActionRow = DriftRow | FileEntry
+
+
+def build_files(
+    drift: Drift,
+    managed: Mapping[str, ManagedEntry],
+    templates: Mapping[str, ManagedEntry],
+    encrypted: Mapping[str, ManagedEntry],
+    externals: Mapping[str, ManagedEntry],
+    sourced: Mapping[str, ManagedEntry],
+    kinds: Mapping[Kind, Mapping[str, ManagedEntry]],
+    dump: Mapping[str, DumpEntry],
+) -> tuple[FileEntry, ...]:
+    """Every managed entry, by absolute target in code-point order.
+
+    `kinds` holds the `managed --include` lists for `remove`, `script`, `dir`
+    and `symlink`; anything in none of them is a file. `dump` leaves out what
+    renders to nothing and remove targets, so it only adds tags. A drifted
+    entry takes its Drift row's tags, so the two lists can't disagree.
+    """
+    rows = {row.target: row for row in drift.rows}
+    entries = []
+    for relative, m in managed.items():
+        row = rows.get(m.absolute)
+        kind: Kind = next(
+            (k for k in ("remove", "script", "dir", "symlink") if relative in kinds.get(k, ())),
+            "file",
+        )
+        tags = (
+            row.tags
+            if row is not None
+            else _tags(relative, dump.get(relative), templates, encrypted, externals)
+        )
+        entries.append(
+            FileEntry(m.absolute, relative, _source(m, sourced), kind, tags, row),
+        )
+    entries.sort(key=lambda e: str(e.target))
+    return tuple(entries)
+
+
+async def files(chezmoi: Chezmoi, drifted: Awaitable[Drift] | None = None) -> tuple[FileEntry, ...]:
+    """Read chezmoi and build the managed list.
+
+    `drifted` is a Drift read already under way, so that one refresh reads it
+    once (DEC-6); the `managed` lists it shares are run once too when both
+    were given the same `sharing` wrapper.
+    """
+    chezmoi = sharing(chezmoi)
+    kinds: dict[Kind, str] = {
+        "remove": "remove",
+        "script": "scripts",
+        "dir": "dirs",
+        "symlink": "symlinks",
+    }
+
+    async def found() -> Drift:
+        return await (drifted if drifted is not None else drift(chezmoi))
+
+    async def by_kind() -> dict[Kind, dict[str, ManagedEntry]]:
+        lists = await asyncio.gather(*(chezmoi.managed([i]) for i in kinds.values()))
+        return dict(zip(kinds, lists, strict=True))
+
+    rows, (managed, templates, encrypted, externals, sourced), of_kind, dump = await asyncio.gather(
+        found(),
+        _managed_lists(chezmoi),
+        by_kind(),
+        # Every file's contents, decrypted ones too: only tags are kept.
+        chezmoi.dump(),
+    )
+    return build_files(rows, managed, templates, encrypted, externals, sourced, of_kind, dump)
+
+
+def sharing(chezmoi: Chezmoi) -> Chezmoi:
+    """`chezmoi` running each distinct `managed` call once, for one refresh's reads (DEC-6).
+
+    Only `managed` is kept: the other reads carry file contents.
+    """
+    calls: dict[tuple[str, ...], asyncio.Future[Completed]] = {}
+    runner = chezmoi.runner
+    command = len(chezmoi.argv())
+
+    async def run(
+        argv: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
+    ) -> Completed:
+        if list(argv[command : command + 1]) != ["managed"]:
+            return await runner(argv, cwd=cwd, env=env, stdin=stdin)
+        key = tuple(argv)
+        if key not in calls:
+            calls[key] = asyncio.ensure_future(runner(argv, cwd=cwd, env=env, stdin=stdin))
+        return await calls[key]
+
+    return replace(chezmoi, runner=run)
+
+
+def target_size(target: Path) -> int | None:
+    """A regular file's size in the destination, or None when there is none there."""
+    try:
+        found = os.lstat(target)
+    except OSError:
+        return None
+    return found.st_size if stat.S_ISREG(found.st_mode) else None
+
+
+async def last_commit(
+    working_tree: Path, source: Path, *, git_runner: Runner = run_subprocess
+) -> tuple[Commit, str] | None:
+    """The last commit touching the source file and its date, or None (spec §6 Files)."""
+    return await Git(git_runner, work_tree=working_tree).last_commit(source)
 
 
 # --- The header's read (spec §4 Frame details, DEC-33) -----------------------
@@ -420,7 +584,7 @@ class DriftBody:
 async def drift_body(
     chezmoi: Chezmoi,
     secrets: SecretsConfig,
-    row: DriftRow,
+    row: DriftRow | FileEntry,
     dest_dir: Path,
     *,
     context: int,
@@ -435,7 +599,10 @@ async def drift_body(
     `drift()`'s do; front ends mask them.
     """
     if rendered:
-        text = _decode(await chezmoi.cat(row.target))
+        data = await chezmoi.cat(row.target)
+        if b"\0" in data:
+            return DriftBody(f"(binary, {len(data)} bytes)", False)
+        text = _decode(data)
     else:
         text = await chezmoi.diff(row.target)
     if reveal:
@@ -453,7 +620,7 @@ async def drift_body(
 
 # --- The write path (spec §5 Write flow; DEC-8, DEC-27 to DEC-30) ------------
 
-Action = Literal["apply", "re-add", "forget", "edit", "merge", "add"]
+Action = Literal["apply", "re-add", "forget", "edit", "edit-source", "merge", "add"]
 
 # The arguments after the global flags and before the targets (spec §5 Drift
 # command plans, DEC-16, DEC-28).
@@ -462,10 +629,13 @@ ACTION_ARGS: dict[Action, tuple[str, ...]] = {
     "re-add": ("re-add", "--recursive=false"),
     "forget": ("forget", "--force"),
     "edit": ("edit", "--apply"),
+    # The flags hold against `edit.apply` and `edit.watch` in chezmoi's config.
+    "edit-source": ("edit", "--apply=false", "--watch=false"),
     "merge": ("merge",),
     "add": ("add",),
 }
-INTERACTIVE: frozenset[Action] = frozenset({"edit", "merge"})  # DEC-4
+INTERACTIVE: frozenset[Action] = frozenset({"edit", "edit-source", "merge"})  # DEC-4
+ONE_TARGET: frozenset[Action] = frozenset({"edit", "edit-source"})
 PREVIEW_FLAGS = ("--dry-run", "--verbose", "--no-pager", "--color=false", "--use-builtin-diff")
 
 
@@ -630,9 +800,15 @@ VERBS: dict[Action, str] = {
     "re-add": "re-added",
     "forget": "forgot",
     "edit": "edited",
+    "edit-source": "edited",
     "merge": "merged",
     "add": "added",
 }
+
+
+def action_name(action: Action) -> str:
+    """The action as a message words it."""
+    return "edit" if action == "edit-source" else action
 
 
 def targets_text(targets: Sequence[Path]) -> str:
@@ -656,7 +832,7 @@ def outcome_line(
     """
     name = targets_text(targets)
     if dry_run:
-        return f"would {action} {name} (dry run)"
+        return f"would {action_name(action)} {name} (dry run)"
     if commit is not None:
         push = "pushed" if pushed else "not pushed"
         return f'{VERBS[action]} {name} → {commit.sha[:7]} "{commit.subject}" ({push})'
@@ -671,15 +847,13 @@ def command_line(result: CommandResult) -> str:
     """One command result's line (spec §6 *Result*'s table)."""
     command = result.command
     name = targets_text(command.targets)
+    verb = action_name(command.action)
     if result.outcome == "failed":
-        return f"✗ {command.action} {name} failed: {result.error}"
+        return f"✗ {verb} {name} failed: {result.error}"
     if result.outcome == "refused":
-        return f"✗ {command.action} {name} refused: {result.error}"
+        return f"✗ {verb} {name} refused: {result.error}"
     if result.reporting_error is not None:
-        return (
-            f"✗ {command.action} {name} ran, but reading the result failed: "
-            f"{result.reporting_error}"
-        )
+        return f"✗ {verb} {name} ran, but reading the result failed: {result.reporting_error}"
     return outcome_line(
         command.action,
         command.targets,
@@ -713,7 +887,9 @@ def report(result: WriteResult) -> ResultReport:
         entries.append((command_line(r), diagnostic))
     if not result.results:
         entries.append((f"✗ {result.refused}", None))
-    entries += [(f"not run: {c.action} {targets_text(c.targets)}", None) for c in result.unrun]
+    entries += [
+        (f"not run: {action_name(c.action)} {targets_text(c.targets)}", None) for c in result.unrun
+    ]
     if not result.results:
         return ResultReport(f"✗ {result.refused}", True, tuple(entries))
     line = "; ".join(command_line(r) for r in result.results)
@@ -722,7 +898,8 @@ def report(result: WriteResult) -> ResultReport:
 
 def left_out_line(entry: WriteEntry) -> str:
     """An excluded entry of an interactive plan, for the session log (spec §6)."""
-    return f"left out of {entry.action}: {display_target(entry.target)} ({entry.excluded})"
+    name = action_name(entry.action)
+    return f"left out of {name}: {display_target(entry.target)} ({entry.excluded})"
 
 
 _T = TypeVar("_T")
@@ -1115,32 +1292,36 @@ class WriteOps:
 
     # --- Preparation (spec §5 Drift command plans; DEC-16, DEC-28) ---------
 
-    async def prepare(self, action: Action, rows: Sequence[DriftRow]) -> WritePlan:
+    async def prepare(self, action: Action, rows: Sequence[ActionRow]) -> WritePlan:
         """One action over the selected rows (or the current row), in Drift order.
 
-        `edit` takes exactly one row; every other action is one command.
+        The two edits take exactly one row; every other action is one command.
         """
         rows = _deduplicated(rows)
-        if action == "edit" and len(rows) > 1:
+        if action in ONE_TARGET and len(rows) > 1:
             raise ValueError("edit takes one target")
         return await self._prepare([(action, rows)])
 
-    async def prepare_defaults(self, rows: Sequence[DriftRow]) -> WritePlan:
-        """Each row's default fix, grouped apply, re-add, merge (spec §5, DEC-28)."""
+    async def prepare_defaults(self, rows: Sequence[ActionRow]) -> WritePlan:
+        """Each row's default fix, grouped apply, re-add, merge (spec §5, DEC-28).
+
+        An entry in sync has none; it is listed under apply, left out (DEC-48).
+        """
         rows = _deduplicated(rows)
         fixes: tuple[Fix, ...] = ("apply", "re-add", "merge")
-        groups = [(fix, [r for r in rows if r.default_fix == fix]) for fix in fixes]
+        fix_of = {r.target: r.default_fix if isinstance(r, DriftRow) else "apply" for r in rows}
+        groups = [(fix, [r for r in rows if fix_of[r.target] == fix]) for fix in fixes]
         return await self._prepare([(fix, group) for fix, group in groups if group])
 
     async def prepare_apply_all(self, rows: Sequence[DriftRow]) -> WritePlan:
         """Every row, ticking `src→` and `run` but no deletion (DEC-16; #15 is still open)."""
-        rows = _deduplicated(rows)
+        rows = [r for r in _deduplicated(rows) if isinstance(r, DriftRow)]
         ticked = {r.target for r in rows if r.direction in ("src", "run") and not _deletes(r)}
         return await self._prepare([("apply", rows)], ticked=ticked)
 
     async def _prepare(
         self,
-        groups: Sequence[tuple[Action, Sequence[DriftRow]]],
+        groups: Sequence[tuple[Action, Sequence[ActionRow]]],
         *,
         ticked: set[Path] | None = None,
     ) -> WritePlan:
@@ -1403,7 +1584,7 @@ class WriteOps:
         else:
             stderr = _decode(done.stderr)
             failed = done.returncode != 0
-            error = short_error(stderr, command.action, done.returncode)
+            error = short_error(stderr, action_name(command.action), done.returncode)
             if command.action == "edit" and not command.interactive:
                 editor_errors = [
                     s.strip()
@@ -1456,31 +1637,51 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _deduplicated(rows: Sequence[DriftRow]) -> list[DriftRow]:
-    """One row per target, in Drift order (spec §5)."""
-    return sorted({r.target: r for r in reversed(rows)}.values(), key=_drift_order)
+def _action_row(row: ActionRow) -> ActionRow:
+    """A drifted managed entry acts as its Drift row."""
+    return row.row if isinstance(row, FileEntry) and row.row is not None else row
 
 
-def eligibility(action: Action, row: DriftRow) -> str | None:
+def _deduplicated(rows: Sequence[ActionRow]) -> list[ActionRow]:
+    """One row per target, in Drift order, then what is in sync (spec §5)."""
+
+    def order(row: ActionRow) -> tuple[int, str]:
+        if isinstance(row, DriftRow):
+            return _drift_order(row)
+        return (len(_DIRECTION_ORDER), str(row.target))
+
+    return sorted({r.target: _action_row(r) for r in reversed(rows)}.values(), key=order)
+
+
+def drifted(row: ActionRow) -> bool:
+    return isinstance(_action_row(row), DriftRow)
+
+
+def eligibility(action: Action, row: ActionRow) -> str | None:
     """Why `action` can't take `row`, or None (spec §5 Drift command plans, §6; DEC-28).
 
     From chezmoi's metadata and the destination's file type, never from
-    source names (DEC-13, DEC-15).
+    source names (DEC-13, DEC-15). An entry in sync has nothing to apply,
+    re-add or merge (DEC-48).
     """
+    row = _action_row(row)
+    if isinstance(row, FileEntry) and action in ("apply", "re-add", "merge"):
+        return "in sync"
     if action == "apply":
         return None
-    if row.source is None:
-        return "no source"
     if "ext" in row.tags:
         return "an external"
+    if row.source is None:
+        return "no source"
     if action == "forget":
         return None
     if row.kind is None:
         return "no target-state entry"
     if row.kind == "script":
         return "a script"
-    if action == "edit":
+    if action in ONE_TARGET:
         return None if row.kind in ("file", "symlink") else f"not a file or symlink ({row.kind})"
+    assert isinstance(row, DriftRow)  # re-add and merge: an entry in sync left above
     if row.kind == "dir":
         return "a directory"
     if row.kind == "symlink":
@@ -1505,18 +1706,19 @@ def _deletes(row: DriftRow) -> bool:
     return row.columns[1] == "D"
 
 
-def _entry(action: Action, row: DriftRow, ticked: set[Path] | None) -> WriteEntry:
+def _entry(action: Action, row: ActionRow, ticked: set[Path] | None) -> WriteEntry:
     excluded = eligibility(action, row)
+    direction = row.direction if isinstance(row, DriftRow) else None
     return WriteEntry(
         target=row.target,
         source=row.source,
         action=action,
         selected=excluded is None and (ticked is None or row.target in ticked),
         # Warned whatever the row's default fix (spec §5, DEC-16).
-        overwrites=action == "apply" and row.direction in ("you", "both"),
-        deletes=action == "apply" and _deletes(row),
+        overwrites=action == "apply" and direction in ("you", "both"),
+        deletes=action == "apply" and isinstance(row, DriftRow) and _deletes(row),
         excluded=excluded,
-        direction=row.direction,
+        direction=direction,
     )
 
 
@@ -1542,7 +1744,7 @@ def _commands(entries: Iterable[WriteEntry], prefix: tuple[str, ...]) -> tuple[W
     commands = []
     for action, targets in groups.items():
         # An empty group never becomes an unscoped chezmoi call.
-        batches = [[t] for t in targets] if action == "edit" else [targets] if targets else []
+        batches = [[t] for t in targets] if action in ONE_TARGET else [targets] if targets else []
         commands += [
             WriteCommand(
                 action,

@@ -20,6 +20,7 @@ the result is JSON on stdout, notes and warnings go to stderr.
 
 ```sh
 cheztui status --json     # what drifted, which side changed, the fix
+cheztui files --json      # everything chezmoi manages
 cheztui verify --json     # does every target match its source?
 ```
 
@@ -27,8 +28,15 @@ cheztui verify --json     # does every target match its source?
 tags}]}`, empty rows when in sync. `direction` is `you` (the target changed
 in the home directory), `src` (the source changed and isn't applied yet),
 `both`, or `run` (a script will run). `default_fix` is `re-add`, `apply` or
-`merge`; `source` is `null` when the source no longer has the entry; `tags`
-come from `tmpl`, `enc`, `exec`, `link`, `ext`, `dir`. `verify` gives
+`merge`; `source` is `null` when the entry has no source file of its own (an
+external or part of one, a directory that only holds externals, or one the
+source no longer has); `tags`
+come from `tmpl`, `enc`, `exec`, `link`, `ext`, `dir`. `files` gives
+`{"files": [{target, source, kind, tags, drift}]}`: `kind` is `file`, `dir`,
+`symlink`, `script` or `remove` (a `.chezmoiremove` rule deletes it), and
+`drift` is the entry's `direction` in `status`, or `null` when in sync.
+chezmoi's own special files (`.chezmoiignore` and the rest) aren't listed.
+`verify` gives
 `{"verified": bool, "failing": [target, …]}` and exits 1 when not verified.
 
 `cheztui edit` itself says whether a target is managed, and

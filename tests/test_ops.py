@@ -44,6 +44,7 @@ def fixture_drift() -> Drift:
         parse_managed(fixture("managed-templates.json")),
         {},
         {},
+        parse_managed(fixture("managed.json")),
         parse_dump(fixture("dump.json")),
         parse_state_dump(fixture("state-dump.json")),
     )
@@ -128,6 +129,7 @@ def build(
         {n: m[n] for n in templates},
         {n: m[n] for n in encrypted},
         {n: m[n] for n in externals},
+        {n: e for n, e in m.items() if n not in externals},
         dump,
         {H / n: s for n, s in states.items()},
         raw,

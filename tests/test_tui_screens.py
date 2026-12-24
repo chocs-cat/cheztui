@@ -36,6 +36,7 @@ def screen_text(app: CheztuiApp) -> str:
 
 GLOBAL_ORDER = [
     "1",
+    "2",
     "j/k ↑/↓",
     "J/K PgUp/PgDn",
     "/",

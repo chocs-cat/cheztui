@@ -192,6 +192,7 @@ empty target list never becomes an unscoped chezmoi call.
 | destroy | `destroy --force <targets…>` |
 | attributes | `chattr -- <modifiers> <targets…>` |
 | interactive edit | `edit --apply <target>` |
+| edit the source only | `edit --apply=false --watch=false <target>` |
 | interactive merge | `merge <targets…>` |
 
 - Apply is non-recursive so ticking a directory cannot apply unticked
@@ -894,6 +895,7 @@ src/cheztui/
     screens.py    help, command palette, session log
     settings.py   the settings screen
     views/        base.py (the list and detail panes, filter, selection)
+                  entry.py (Drift's actions and the masked body, shared)
                   drift.py files.py scripts.py data.py externals.py
                   adopt.py secrets.py health.py repo.py preview.py
     widgets/      diff.py (highlighted unified diff), confirm.py (preview

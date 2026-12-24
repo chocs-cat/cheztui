@@ -82,6 +82,14 @@ class Git:
         sha, _, subject = out.rstrip("\n").partition("\0")
         return Commit(sha, subject)
 
+    async def last_commit(self, path: Path) -> tuple[Commit, str] | None:
+        """The last commit touching `path` and its date, or None when none has."""
+        if await self.head() is None:
+            return None
+        out = await self._run("log", "-1", "--format=%H%x00%s%x00%cs", "--", f":(literal){path}")
+        fields = out.stdout.decode(errors="replace").rstrip("\n").split("\0")
+        return (Commit(fields[0], fields[1]), fields[2]) if len(fields) == 3 else None
+
     async def branch(self) -> str | None:
         """The current branch, or None when HEAD is detached."""
         done = await self._run("symbolic-ref", "--short", "-q", "HEAD", ok=(0, 1))

@@ -38,8 +38,9 @@ its reads and its one write worker, with the terminal runner
 `d` under `App.suspend()`; `keys.py` declares every key once, and the
 Textual bindings, the key bar, help and the palette are all generated from
 it; `views/base.py` is the list and detail panes with the filter and the
-selection, which each view in `views/` fills (`drift.py` so far, with the
-Drift actions' keys); `widgets/diff.py` colours a unified diff by line
+selection; `views/entry.py` adds what the views of chezmoi's entries share,
+Drift's actions and the detail's masked body and its reads; `drift.py` and
+`files.py` (the tree of everything managed) fill them; `widgets/diff.py` colours a unified diff by line
 kind, and `widgets/confirm.py` is the preview modal over a `WritePlan`;
 `screens.py` holds help, the palette and the session log, and
 `settings.py` the settings screen.
@@ -53,7 +54,8 @@ DEC-27 to DEC-30), one instance per front end:
   dirty tree blocks; with it off the stray files are a warning. A failed
   read raises, its output masked; it never counts as a clean tree.
 - `prepare(action, rows)`, `prepare_defaults(rows)` and
-  `prepare_apply_all(rows)` turn Drift rows into a `WritePlan`: eligible
+  `prepare_apply_all(rows)` turn Drift rows, or the managed entries Files
+  lists, into a `WritePlan`: eligible
   and excluded entries, each target's masked dry-run preview, and the exact
   argv of one command per action group. Previews run only after a
   pre-flight that doesn't block. `WritePlan.with_selection` re-ticks a plan
