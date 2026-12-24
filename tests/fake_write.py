@@ -35,6 +35,7 @@ READS = frozenset(
         "decrypt",
         "verify",
         "diff",
+        "source-path",
     }
 )
 
@@ -143,6 +144,8 @@ class FakeWrite:
                 "git": {"autocommit": self.auto_commit, "autopush": self.auto_push},
             }
             return Completed(call, 0, json.dumps(config).encode(), b"")
+        if subcommand(call)[:1] == ("source-path",):
+            return Completed(call, 0, f"{self.source}\n".encode(), b"")
         return Completed(call, 0, b"", b"")
 
     async def git_runner(

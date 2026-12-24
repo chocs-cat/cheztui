@@ -24,6 +24,7 @@ each depending only on the ones above it; they arrive with the milestones:
 | `git.py` | source-repo queries: porcelain status, ahead/behind, log, `HEAD` |
 | `config.py` | `~/.config/cheztui/config.toml`, loaded and saved with tomlkit |
 | `edit.py` | the ops-spec engine and the `_editor` entry point |
+| `special.py` | chezmoi's special files: finding them, the text of an ignore rule, the editor to open |
 | `secrets.py`, `watch.py` | masking, file watching |
 | `state.py`, `preview.py` | chezmoi's persistent state (v0.3) and new-machine previews (v0.5); not written yet |
 | `ops.py` | the operations, returning dataclasses |
@@ -40,7 +41,8 @@ Textual bindings, the key bar, help and the palette are all generated from
 it; `views/base.py` is the list and detail panes with the filter and the
 selection; `views/entry.py` adds what the views of chezmoi's entries share,
 Drift's actions and the detail's masked body and its reads; `drift.py` and
-`files.py` (the tree of everything managed) fill them; `widgets/diff.py` colours a unified diff by line
+`files.py` (the tree of everything managed, under a group of chezmoi's own
+special files) fill them; `widgets/diff.py` colours a unified diff by line
 kind, `widgets/confirm.py` is the preview modal over a `WritePlan`, and
 `widgets/picker.py` the attribute picker;
 `screens.py` holds help, the palette and the session log, and
@@ -74,6 +76,14 @@ DEC-27 to DEC-30), one instance per front end:
   (`interactive_runner`, plus `interactive_env`); `chezmoi.py` still builds
   the argv, and `ops` still owns the pre-flight and the result. In dry-run
   mode they never start.
+
+chezmoi has no command that edits its own special files (`.chezmoiignore`
+and the rest), so for those `WriteOps` writes the file, checks that chezmoi
+can still read its source, then commits that one file through `chezmoi git`
+(spec §5 *Special files*, DEC-43). `prepare_special(file)` plans an edit in
+the user's editor; it executes like any interactive write.
+`prepare_ignore(rows)` plans ignore rules, previewed as the file's diff; one
+that chezmoi rejects, or that leaves its target managed, is taken back out.
 
 Plans and results hold masked text only: raw chezmoi output stays inside
 the write path. The scripted CLI commands and the Drift view's actions

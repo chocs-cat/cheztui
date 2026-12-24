@@ -63,7 +63,8 @@ SECRET = "ghp_" + "S" * 36  # synthetic
 async def test_preflight(auto_commit, auto_push, stray, blocked, warns):
     fake = FakeWrite(auto_commit=auto_commit, auto_push=auto_push, stray=stray)
     pf = await fake.ops().preflight()
-    assert pf == Preflight(S, H, S, auto_commit or auto_push, tuple(stray))
+    committing = auto_commit or auto_push
+    assert pf == Preflight(S, H, S, committing, tuple(stray), auto_push=auto_push)
     assert (pf.blocked, pf.warns) == (blocked, warns)
     # dump-config first, then porcelain in its working tree; nothing writes.
     assert [c[:4] for c in fake.log] == [

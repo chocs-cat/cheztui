@@ -1,6 +1,6 @@
 """The preview modal over a `WritePlan` (spec §6 Drift, *The preview modal*; DEC-4, DEC-35).
 
-Top to bottom: each command's `display` after `$ `; the entries grouped by
+Top to bottom: each command's `display` after `$ `, or the rules to add; the entries grouped by
 action under its name; the stray-file warning; the current entry's masked
 diff, coloured and cut as in the detail. A blocked plan shows its reason
 instead and only closes. It runs nothing: `enter` dismisses with the plan
@@ -147,7 +147,7 @@ class PreviewModal(ModalScreen[WritePlan | None]):
 
     def _render_plan(self) -> None:
         plan = self.plan
-        commands = "\n".join(f"$ {c.display}" for c in plan.commands)
+        commands = "\n".join(f"$ {c.display}" if c.argv else c.display for c in plan.commands)
         self.query_one("#preview-commands", Static).update(commands)
         self.query_one("#preview-commands").display = bool(plan.commands)
         for i, entry in enumerate(plan.entries):

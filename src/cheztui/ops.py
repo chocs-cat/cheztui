@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, TypeVar
 
+from cheztui import special
 from cheztui.chezmoi import (
     Chezmoi,
     ChezmoiError,
@@ -42,6 +44,7 @@ from cheztui.edit import Spec, SpecError, apply_spec, sha256, split_lines, unifi
 from cheztui.git import Commit, Git, GitError, GitFailed
 from cheztui.runner import Completed, Runner, run_subprocess
 from cheztui.secrets import Masker, calls_secret_function
+from cheztui.special import SpecialFile, editor_argv, ignore_file, rule, with_rules
 
 Direction = Literal["you", "src", "both", "run"]
 Kind = Literal["file", "dir", "symlink", "script", "remove"]
@@ -618,10 +621,46 @@ async def drift_body(
     return DriftBody(shown, done.masked and shown != cut_context(text, context))
 
 
+# --- Special files (spec §6 Files *Special files*; DEC-13, DEC-43) -----------
+
+
+async def special_files(chezmoi: Chezmoi) -> tuple[Path, tuple[SpecialFile, ...]]:
+    """The source root and chezmoi's own files under it, a broken one or not."""
+    root = await chezmoi.source_path()
+    return root, await asyncio.to_thread(special.find, root)
+
+
+def special_body(
+    secrets: SecretsConfig, file: SpecialFile, dest_dir: Path, *, reveal: bool = False
+) -> DriftBody:
+    """A special file's text, masked as any other body; the globs match its own path."""
+    try:
+        data = file.path.read_bytes()
+    except OSError as e:
+        raise ChezmoiError(f"can't read {file.relative}: {e.strerror}") from e
+    if b"\0" in data:
+        return DriftBody(f"(binary, {len(data)} bytes)", False)
+    if reveal:
+        return DriftBody(_decode(data), False)
+    masker = Masker(secrets, dest_dir)
+    done = masker.mask(_decode(data), file.path, whole=masker.masks_whole(file.path))
+    return DriftBody(done.text, done.masked)
+
+
 # --- The write path (spec §5 Write flow; DEC-8, DEC-27 to DEC-30) ------------
 
 Action = Literal[
-    "apply", "re-add", "forget", "destroy", "chattr", "edit", "edit-source", "merge", "add"
+    "apply",
+    "re-add",
+    "forget",
+    "destroy",
+    "chattr",
+    "edit",
+    "edit-source",
+    "merge",
+    "add",
+    "edit-special",  # these two aren't one chezmoi command (spec §5 Special files)
+    "ignore",
 ]
 
 # The arguments after the global flags and before the targets (spec §5 Drift
@@ -638,7 +677,9 @@ ACTION_ARGS: dict[Action, tuple[str, ...]] = {
     "merge": ("merge",),
     "add": ("add",),
 }
-INTERACTIVE: frozenset[Action] = frozenset({"edit", "edit-source", "merge"})  # DEC-4
+INTERACTIVE: frozenset[Action] = frozenset(
+    {"edit", "edit-source", "edit-special", "merge"}
+)  # DEC-4
 ONE_TARGET: frozenset[Action] = frozenset({"edit", "edit-source"})
 PREVIEW_FLAGS = ("--dry-run", "--verbose", "--no-pager", "--color=false", "--use-builtin-diff")
 
@@ -680,6 +721,8 @@ class Preflight:
     auto_commit: bool  # git.autocommit or git.autopush (DEC-23)
     stray: tuple[str, ...]  # uncommitted paths, relative to the working tree
     edit_command: str = ""
+    edit_args: tuple[str, ...] = ()
+    auto_push: bool = False
 
     @property
     def blocked(self) -> bool:
@@ -691,6 +734,12 @@ class Preflight:
         """Stray files are listed as a warning, not a block (DEC-8)."""
         return not self.auto_commit and bool(self.stray)
 
+    def sparing(self, path: Path) -> Preflight:
+        """Without `path` among the stray files: its own uncommitted change doesn't
+        block editing a special file (DEC-51)."""
+        own = _in_tree(path, self.working_tree)
+        return replace(self, stray=tuple(s for s in self.stray if s != own))
+
     def same_paths(self, other: Preflight) -> bool:
         """A changed source, destination or working tree needs a new plan (DEC-27)."""
         return (self.source_dir, self.dest_dir, self.working_tree) == (
@@ -701,17 +750,33 @@ class Preflight:
 
 
 @dataclass(frozen=True)
+class Rules:
+    """Lines to add at the end of a rules file, if it is still what was previewed."""
+
+    file: Path
+    before: str | None  # the previewed file's sha256; None: there was none
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class WriteCommand:
-    """One chezmoi call: exact argv, run without a shell (spec §5 Preparation and execution)."""
+    """One chezmoi call: exact argv, run without a shell (spec §5 Preparation and execution).
+
+    Adding rules has no command, so no argv: `rules` says what is written.
+    """
 
     action: Action
     targets: tuple[Path, ...]
     argv: tuple[str, ...]  # the full argv, global flags included
     interactive: bool
     env: tuple[tuple[str, str], ...] = ()
+    rules: Rules | None = None
 
     @property
     def display(self) -> str:
+        """What a preview says will run."""
+        if self.rules is not None:
+            return f"add to {display_target(self.rules.file)}: {'  '.join(self.rules.lines)}"
         return shlex.join(self.argv)
 
 
@@ -737,6 +802,7 @@ _NOTES: dict[Action, str] = {
     "destroy": "Deletes it from this machine, the source and chezmoi's state."
     " Other machines keep their copy.",
     "chattr": "Only the source changes; the target follows on the next apply.",
+    "ignore": "chezmoi leaves it alone from now on. The target and its source both stay.",
 }
 
 
@@ -874,12 +940,14 @@ VERBS: dict[Action, str] = {
     "edit-source": "edited",
     "merge": "merged",
     "add": "added",
+    "edit-special": "edited",
+    "ignore": "ignored",
 }
 
 
 def action_name(action: Action) -> str:
     """The action as a message words it."""
-    return "edit" if action == "edit-source" else action
+    return "edit" if action in ("edit-source", "edit-special") else action
 
 
 def targets_text(targets: Sequence[Path]) -> str:
@@ -1104,6 +1172,8 @@ class WriteOps:
             auto_commit=config.auto_commit,
             stray=tuple(stray),
             edit_command=config.edit_command,
+            edit_args=config.edit_args,
+            auto_push=config.auto_push,
         )
 
     # --- Scripted edit (spec §8; DEC-11, DEC-18, DEC-31) -------------------
@@ -1811,6 +1881,227 @@ class WriteOps:
             entries[i] = replace(e, diff=diff)
         return replace(plan, entries=tuple(entries))
 
+    # --- Special files (spec §5 Special files; DEC-43, DEC-51) ---------------------
+
+    async def prepare_special(self, file: SpecialFile) -> WritePlan:
+        """Edit one special file in the editor `chezmoi edit` would open (DEC-4)."""
+        async with self._lock:
+            pf = (await self.preflight()).sparing(file.path)
+            excluded = special_eligibility(file)
+            entry = WriteEntry(
+                file.path,
+                file.path,
+                "edit-special",
+                selected=excluded is None,
+                excluded=excluded,
+                masking=("always_mask",) if self.masker(pf).masks_whole(file.path) else (),
+            )
+            argv = editor_argv(file.path, pf.edit_command, pf.edit_args, os.environ)
+            command = WriteCommand("edit-special", (file.path,), argv, True)
+            return WritePlan(
+                pf,
+                (entry,),
+                () if excluded else (command,),
+                prefix=tuple(self.chezmoi.argv()),
+            )
+
+    async def prepare_ignore(self, rows: Sequence[FileEntry]) -> WritePlan:
+        """Add an ignore rule for each entry (spec §5 *Rules*, §6 Files *Ignore*).
+
+        One write of one file, so every entry's diff is the file's. A
+        directory's rule takes everything in it, so what is chosen inside
+        one gets no rule of its own.
+        """
+        rows = _by_target(rows)
+        async with self._lock:
+            pf = await self.preflight()
+            entries = [_ignore_entry(row) for row in rows]
+            plan = WritePlan(pf, tuple(entries), prefix=tuple(self.chezmoi.argv()))
+            if pf.blocked:
+                return plan
+            root = await sanitized(self.chezmoi.source_path(), None, whole=True)
+            managed = await sanitized(self.chezmoi.managed(), None, whole=True)
+            targets = sorted(m.absolute for m in managed.values())
+            inside = {row.target: [t for t in targets if row.target in t.parents] for row in rows}
+            taken = {e.target for e in entries if e.excluded is None and e.target in targets}
+            dirs = {r.target for r in rows if r.kind == "dir" or inside[r.target]} & taken
+            file = ignore_file(root)
+            whole = self.masker(pf).masks_whole(file)
+            lines, chosen = [], []
+            for i, (e, row) in enumerate(zip(entries, rows, strict=True)):
+                under = next((p for p in reversed(row.target.parents) if p in dirs), None)
+                if row.target not in targets:
+                    e = replace(e, selected=False, excluded="chezmoi doesn't manage it now")
+                elif under is not None:
+                    e = replace(e, selected=True, excluded=None, implied_by=under)
+                elif e.excluded is None:
+                    chosen.append(row.target)
+                    lines.append(rule(row.relative, everything_in_it=row.target in dirs))
+                    if inside[row.target]:
+                        names = some([str(t.relative_to(row.target)) for t in inside[row.target]])
+                        e = replace(e, warnings=(f"with everything in it: {names}",))
+                if e.excluded is None and whole:
+                    e = replace(e, masking=("always_mask",))
+                entries[i] = e
+            plan = replace(plan, entries=tuple(entries))
+            if not lines:
+                return plan
+            try:
+                old = _rules_file(file)
+            except OSError as e:
+                return replace(plan, error=f"can't use {file.name}: {e.strerror}")
+            name = _in_tree(file, pf.working_tree)
+            diff = unified_diff(_decode(old or b""), _decode(with_rules(old or b"", lines)), name)
+            diff = self.masker(pf).mask(diff, file, diff=True, whole=whole).text
+            rules = Rules(file, _digest(old), tuple(lines))
+            return replace(
+                plan,
+                entries=tuple(e if e.excluded else replace(e, diff=diff) for e in entries),
+                commands=(WriteCommand("ignore", tuple(chosen), (), False, rules=rules),),
+            )
+
+    async def _add_rules(
+        self, command: WriteCommand, rules: Rules, pf: Preflight, mask: Callable[[str], str]
+    ) -> CommandResult:
+        """Write the rules, check them, then commit. One chezmoi rejects, or that
+        leaves its target managed, takes them all back out."""
+        file = rules.file
+        failed = CommandResult(command, "failed")
+        try:
+            old = _rules_file(file)
+        except OSError as e:
+            return _refused(command, f"can't use {file.name}: {mask(e.strerror or str(e))}")
+        if _digest(old) != rules.before:
+            return _refused(command, f"{file.name} changed after the preview")
+        if self.chezmoi.dry_run:
+            return CommandResult(command, "dry run")
+        new = with_rules(old or b"", rules.lines)
+        try:
+            file.write_bytes(new)
+            stopped = await self._ineffective(command.targets)
+        except (ChezmoiError, OSError) as e:
+            stopped = _Stopped("can't add the rule", str(e), str(e))
+        except BaseException:
+            _put_back(file, old, new)
+            raise
+        if stopped is not None:
+            return stopped.result(failed, mask, _put_back(file, old, new))
+        if pf.auto_commit:
+            stopped = await self._commit(file, pf)
+            if stopped is not None:
+                return stopped.result(failed, mask)
+        return CommandResult(command, "ok", returncode=0)
+
+    async def _ineffective(self, targets: Sequence[Path]) -> _Stopped | None:
+        """Why the rules just written don't do their work, or None."""
+        try:
+            managed = await self.chezmoi.managed()
+        except ChezmoiFailed as e:
+            why = _first_error(e.stderr) or str(e)
+            return _Stopped("chezmoi can't read its source with the rule", why, e.stderr)
+        still = sorted(
+            m.absolute
+            for m in managed.values()
+            if any(m.absolute == t or t in m.absolute.parents for t in targets)
+        )
+        if not still:
+            return None
+        names = some([display_target(t) for t in still])
+        return _Stopped(
+            f"chezmoi still manages {names}: another rule wins, such as one starting with !", "", ""
+        )
+
+    async def _edit_special(
+        self,
+        command: WriteCommand,
+        pf: Preflight,
+        runner: Runner | None,
+        env: Mapping[str, str] | None,
+        mask: Callable[[str], str],
+    ) -> CommandResult:
+        """The editor, then the check, then the commit. The user's edit is never undone."""
+        path = command.targets[0]
+        failed = CommandResult(command, "failed")
+        try:
+            before = _contents(path)
+            done = await (runner or self.chezmoi.runner)(command.argv, env=env)
+        except OSError as e:
+            return replace(failed, error=f"can't run the editor: {mask(e.strerror or str(e))}")
+        failed = replace(failed, returncode=done.returncode)
+        kept = "the change is kept, uncommitted"
+        try:
+            waiting = await self._uncommitted(path, pf)
+            changed = _contents(path) != before
+            if done.returncode != 0:
+                error = f"the editor exited {done.returncode}"
+                return replace(failed, error=f"{error}; {kept}" if waiting else error)
+            if not changed and not waiting:
+                return CommandResult(command, "ok", returncode=0)
+            unreadable = await self._unreadable()
+        except (ChezmoiError, GitError, OSError) as e:
+            return replace(failed, error=f"can't check the edit: {mask(str(e))}; {kept}")
+        if unreadable is not None:
+            return unreadable.result(failed, mask, kept)
+        if pf.auto_commit and waiting:
+            stopped = await self._commit(path, pf)
+            if stopped is not None:
+                return stopped.result(failed, mask)
+        return CommandResult(command, "ok", returncode=0)
+
+    async def _uncommitted(self, path: Path, pf: Preflight) -> bool:
+        return _in_tree(path, pf.working_tree) in await self.git(pf).porcelain()
+
+    async def _unreadable(self) -> _Stopped | None:
+        """Why chezmoi can't read its source, or None. Nothing but `init` reads the
+        config template, so a broken one isn't found."""
+        try:
+            await self.chezmoi.managed()
+        except ChezmoiFailed as e:
+            why = _first_error(e.stderr) or str(e)
+            return _Stopped("chezmoi can't read its source now", why, e.stderr)
+        return None
+
+    async def _commit(self, path: Path, pf: Preflight) -> _Stopped | None:
+        """Commit that one file as chezmoi would, and push it under `git.autoPush`
+        (DEC-23, DEC-43); what stopped it, or None.
+
+        The message is generated against an index of its own, so it names
+        only this file whatever else was staged meanwhile, and the commit
+        names the path, so it holds nothing else.
+        """
+        kept = "the change is in the source, uncommitted"
+        literal = "--literal-pathspecs"
+        git = self.chezmoi.git
+        try:
+            with tempfile.TemporaryDirectory(prefix="cheztui-") as own:
+                env = {"GIT_INDEX_FILE": str(Path(own) / "index")}
+                tree = "HEAD" if await self.git(pf).head() is not None else "--empty"
+                for args, env_of in (
+                    (("read-tree", tree), env),
+                    ((literal, "add", "--", str(path)), env),
+                    ((literal, "add", "--", str(path)), None),
+                ):
+                    done = await git(*args, env=env_of)
+                    if done.returncode != 0:
+                        return _Stopped.by(done, "the commit failed", kept)
+                message = await self.chezmoi.commit_message(env=env)
+            if message.returncode != 0:
+                return _Stopped.by(message, "the commit failed", kept)
+            text = os.fsdecode(message.stdout).rstrip("\n")
+            done = await git(literal, "commit", "--message", text, "--", str(path))
+            if done.returncode != 0:
+                return _Stopped.by(done, "the commit failed", kept)
+        except (ChezmoiError, GitError, OSError) as e:
+            return _Stopped("the commit failed", str(e), str(e), kept)
+        if pf.auto_push:
+            try:
+                done = await git("push")
+            except ChezmoiError as e:
+                return _Stopped("committed, but the push failed", str(e), str(e))
+            if done.returncode != 0:
+                return _Stopped.by(done, "committed, but the push failed")
+        return None
+
     # --- Execution (spec §5 Preparation and execution, Diagnostics; DEC-27, DEC-30)
 
     async def execute(
@@ -1887,6 +2178,8 @@ class WriteOps:
             return _refused(command, f"pre-flight failed: {e}")
         if not pf.same_paths(plan.preflight):
             return _refused(command, "chezmoi's source, destination or working tree changed")
+        if command.action == "edit-special":
+            pf = pf.sparing(command.targets[0])  # DEC-51
         if pf.blocked:
             return _refused(command, "the source tree has uncommitted changes", pf.stray)
         return pf
@@ -1917,6 +2210,16 @@ class WriteOps:
                     return _refused(command, text)
         except (ChezmoiError, GitError) as e:
             return _refused(command, f"pre-flight failed: {mask(str(e))}")
+        if command.action == "edit-special":
+            result = await self._edit_special(command, pf, runner, env, mask)
+            result = await self._collect(result, git, before, mask)
+            return _own_state(result, command.targets[0], pf)
+        if command.rules is not None:
+            result = await self._add_rules(command, command.rules, pf, mask)
+            if result.outcome == "refused":
+                return result
+            result = await self._collect(result, git, before, mask)
+            return _own_state(result, command.rules.file, pf)
         args = command.argv[len(plan.prefix) :]
         try:
             done = await self.chezmoi.run(*args, check=False, runner=runner, env=env)
@@ -1974,6 +2277,102 @@ class WriteOps:
         return replace(result, commit=commit, pushed=pushed, state=state, stray=stray)
 
 
+@dataclass(frozen=True)
+class _Stopped:
+    """What stopped a special file's write. `why` and `output` are unmasked: transient (DEC-30)."""
+
+    what: str
+    why: str
+    output: str
+    then: str = ""  # what is on disk and what is committed
+
+    @classmethod
+    def by(cls, done: Completed, what: str, then: str = "") -> _Stopped:
+        # chezmoi adds a last line of its own, which says only that git failed.
+        lines = [
+            line.strip()
+            for output in (done.stdout, done.stderr)
+            for line in _decode(output).splitlines()
+            if line.strip() and not _GIT_EXIT.match(line)
+        ]
+        why = lines[-1] if lines else f"exit status {done.returncode}"
+        return cls(what, why, _decode(done.stderr) + _decode(done.stdout), then)
+
+    def result(
+        self, failed: CommandResult, mask: Callable[[str], str], then: str = ""
+    ) -> CommandResult:
+        """The failure, with only what came from a command masked."""
+        then = then or self.then
+        error = self.what + (f": {mask(self.why)}" if self.why else "")
+        error += f"; {then}" if then else ""
+        return replace(failed, error=error, stderr=mask(self.output))
+
+
+_GIT_EXIT = re.compile(r"chezmoi: .*exit status \d+$")
+
+
+def _first_error(stderr: str) -> str:
+    """chezmoi's own error line: some go on over several lines, quoting the file."""
+    return next(
+        (
+            line.removeprefix("chezmoi: ").strip()
+            for line in stderr.splitlines()
+            if line.startswith("chezmoi: ") and not line.startswith("chezmoi: warning:")
+        ),
+        "",
+    )
+
+
+def _contents(path: Path) -> bytes | None:
+    """The file's bytes, or None when there is none."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _rules_file(path: Path) -> bytes | None:
+    """`_contents`, but only of a regular file: writing would follow a symlink."""
+    if path.is_symlink():
+        raise OSError(errno.ELOOP, "it is a symlink")
+    return _contents(path)
+
+
+def _digest(data: bytes | None) -> str | None:
+    return None if data is None else _sha256(data)
+
+
+def _put_back(file: Path, old: bytes | None, new: bytes) -> str:
+    """Take the rules back out, byte for byte, and say what is on disk.
+
+    A file someone else has changed since is theirs, and left alone.
+    """
+    try:
+        now = _contents(file)
+        # A write that failed part-way leaves the start of `new`.
+        if now is not None and not new.startswith(now):
+            return f"{file.name} changed meanwhile, so the rule may still be in it, uncommitted"
+        if old is None:
+            file.unlink(missing_ok=True)
+        elif now != old:
+            file.write_bytes(old)
+    except OSError as e:
+        return f"taking it back out of {file.name} failed: {e.strerror}"
+    return f"{file.name} is as it was"
+
+
+def _in_tree(path: Path, working_tree: Path) -> str:
+    """`path` as git's porcelain names it, a symlink above either resolved."""
+    return os.path.relpath(path.parent.resolve() / path.name, working_tree.resolve())
+
+
+def _own_state(result: CommandResult, path: Path, pf: Preflight) -> CommandResult:
+    """`not committed` is about the special file, not other stray ones."""
+    if result.state == "not committed" and _in_tree(path, pf.working_tree) not in result.stray:
+        return replace(result, state="no commit")
+    return result
+
+
 def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
@@ -2007,6 +2406,8 @@ def eligibility(action: Action, row: ActionRow) -> str | None:
     """
     if action == "chattr":
         return _attributes_eligibility(row)
+    if action == "ignore":
+        return "its name has a line break" if "\n" in str(row.target) else None
     row = _action_row(row)
     if isinstance(row, FileEntry) and action in ("apply", "re-add", "merge"):
         return "in sync"
@@ -2044,6 +2445,11 @@ def eligibility(action: Action, row: ActionRow) -> str | None:
     return None
 
 
+def special_eligibility(file: SpecialFile) -> str | None:
+    """Why a special file can't be edited, or None: git keeps a symlink, not what it points at."""
+    return "a symlink" if file.path.is_symlink() else None
+
+
 def _attributes_eligibility(row: ActionRow) -> str | None:
     """Why the attribute picker can't take `row`, or None (spec §6 Files *Attributes*)."""
     if "ext" in row.tags:
@@ -2061,6 +2467,18 @@ def _attribute_entry(row: FileEntry) -> WriteEntry:
         target=row.target,
         source=row.source,
         action="chattr",
+        selected=excluded is None,
+        excluded=excluded,
+        direction=row.drift,
+    )
+
+
+def _ignore_entry(row: FileEntry) -> WriteEntry:
+    excluded = eligibility("ignore", row)
+    return WriteEntry(
+        target=row.target,
+        source=row.source,
+        action="ignore",
         selected=excluded is None,
         excluded=excluded,
         direction=row.drift,

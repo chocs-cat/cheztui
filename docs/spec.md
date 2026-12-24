@@ -246,24 +246,35 @@ files, so cheztui writes them in the source itself, on the same write path:
 - When chezmoi auto-commits (DEC-23), cheztui commits that one file through
   `chezmoi git`, with the message chezmoi would write
   (`chezmoi generate git-commit-message`), and pushes it when `git.autoPush`
-  is on. Otherwise the change waits in the source tree, and the result says
-  so.
+  is on. Neither the commit nor its message takes in another file, one staged
+  in the meantime included. Otherwise the change waits in the source tree, and
+  the result says so. A failed commit or push says what is committed and what
+  is not.
 - After the write and before the commit, chezmoi must still be able to read
   its source: one bad pattern, or a remove rule that matches a managed entry,
   makes every chezmoi command fail. If it can't, a rule cheztui wrote is taken
   back out, restoring the file's exact bytes; an edit made in the user's
   editor is kept, uncommitted, and the error says why.
+- The check is `chezmoi managed`, so it doesn't find what that doesn't read: a
+  broken config template (only `chezmoi init` reads it), a script that won't
+  render, or an external with no URL.
 - Editing one is an interactive write (DEC-4), in the editor `chezmoi edit`
-  would open. Adding or removing a rule is previewed as a diff of the file.
-  Under `-n` cheztui writes and commits nothing.
+  would open. A symlink isn't edited, since git keeps the link and not what
+  it points at. If the editor fails, nothing is committed. Adding or removing
+  a rule is previewed as a diff of the file. Under `-n` cheztui writes and
+  commits nothing.
 - An uncommitted change to a special file doesn't block editing that same file
   when it is the only one in the source tree, so a broken edit can be put
   right (DEC-51). The commit takes the file as the editor leaves it, the
   earlier change included. Every other write is still blocked.
 - **Rules.** A rule cheztui adds matches that one path (and, for a directory,
-  everything in it), whatever characters the path holds; a path that can't be
-  written so is refused. Rules go in the source root's file, which is created
-  if missing. If chezmoi still manages the path once an ignore rule is in (a
+  everything in it: `dir/**`, which unlike `dir` takes an external inside it),
+  whatever characters the path holds; a path that can't be written so (one
+  with a line break) is refused. Rules go at the end of the source root's
+  file, which is created if missing, or of its `.tmpl` form when only that is
+  there; a symlink is refused. If the file is no longer what was previewed,
+  nothing is written. Rules added together are written, and taken back out,
+  together. If chezmoi still manages the path once an ignore rule is in (a
   `!` rule wins over it, for one), the rule is taken back out and the error
   says so. A rule is removed only when exactly one line of its file is that
   rule as rendered; one a template computes is refused, pointing at editing
@@ -459,8 +470,11 @@ anything to any of them (DEC-42).
   `.chezmoiexternals/`, `.chezmoidata.*`, `.chezmoidata/`,
   `.chezmoitemplates/`, `.chezmoiscripts/`, `.chezmoiversion` and the config
   template are in a `chezmoi` group at the top, found by name under the source
-  root. They can be viewed and edited (§5 *Special files*), nothing else, and
-  that still works when chezmoi can't read its source because one is broken.
+  root (with none, there is no group). They can be viewed, masked like any
+  other body with the globs matching the file's own path, and edited with `e`
+  (§5 *Special files*), nothing else: they can't be selected. That still works
+  when chezmoi can't read its source because one is broken: the group stays,
+  with the error under it.
 - **Detail:** target and source paths, attributes, size, the last commit
   touching the source file, and the drift detail for a drifted row; the body
   is the diff when drifted, the target state's contents otherwise, masked as
@@ -498,8 +512,11 @@ anything to any of them (DEC-42).
     says when that apply would delete files (`exact` on a directory, `empty`
     removed from an empty file), and that removing `encrypted` puts the
     contents in the repo in clear text.
-- **Ignore** (`i`) adds a rule to `.chezmoiignore`. chezmoi then leaves the
-  target alone; the target and its source both stay, and the preview says so.
+- **Ignore** (`i`) adds a rule to `.chezmoiignore` (§5 *Rules*) for each entry
+  it takes. chezmoi then leaves the target alone; the target and its source
+  both stay, and the preview says so. A directory goes with everything in it,
+  which the preview names. It takes any managed entry, externals and scripts
+  included, but one whose name holds a line break.
 
 ### 3 · Scripts
 
@@ -919,6 +936,8 @@ src/cheztui/
   chezmoi.py      async wrapper around the chezmoi binary (--no-tty,
                   --config/--source, -n); typed parsers for each JSON output
   git.py          source-repo queries (porcelain status, ahead/behind, log, HEAD)
+  special.py      chezmoi's special files: finding them, ignore-rule text,
+                  the editor's argv (pure; ops.py reads, writes and commits)
   edit.py         ops-spec engine + `_editor` entry point (in-place writes)
   secrets.py      masking
   state.py        chezmoi persistent-state reads/resets
@@ -953,6 +972,8 @@ src/cheztui/
 - Interactive writes can take a front-end-supplied runner for terminal I/O;
   `ops.py` still owns the command, pre-flight and result. The TUI supplies
   suspension, not a second write implementation.
+- `chezmoi git` runs git for real even with `--dry-run`, so under `-n` cheztui
+  never calls it.
 - Every chezmoi call is `chezmoi --no-tty`, then `--config`, `--source`,
   `--destination` and `--dry-run` when set, then the command. The version
   check (DEC-21) runs once per run, called by the front end at start.

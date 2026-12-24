@@ -130,9 +130,12 @@ class ListDetail(Container, Generic[Row]):
     def has_rows(self) -> bool:
         return bool(self.rows)
 
-    def show_rows(self, rows: Sequence[Row]) -> None:
-        """New rows from a refresh: the selection keeps the targets still listed (spec §4)."""
-        self.rows, self.message = tuple(rows), None
+    def show_rows(self, rows: Sequence[Row], message: str | None = None) -> None:
+        """New rows from a refresh: the selection keeps the targets still listed (spec §4).
+
+        `message` goes under them, for a read that failed in part.
+        """
+        self.rows, self.message = tuple(rows), message
         self.selected &= {self.key(r) for r in self.rows}
         self._render_rows()
 
@@ -182,6 +185,7 @@ class ListDetail(Container, Generic[Row]):
         empty = self.EMPTY if self.rows == () else ""
         self.query_one("#list-message", Static).update(self.message or empty)
         self.set_class(not self.rows, "-no-rows")
+        self.set_class(bool(self.rows and self.message), "-partial")
         self._render_detail()
 
     def _prompt(self, row: Row) -> Content:
