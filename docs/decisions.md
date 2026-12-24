@@ -677,3 +677,19 @@ those leave it out with that reason instead of running chezmoi for no result.
 Applying a directory still doesn't apply what is in it (DEC-28).
 
 *Where:* `docs/spec.md` §4 (List), §6 (Files).
+
+## DEC-49: The attribute picker never changes what an entry is (2026-12)
+
+`chezmoi chattr` also turns an entry into another type: `modify`, `script`,
+`symlink`, `remove` and `external` make chezmoi read the same source as a
+program to run, a link's path or a rule that deletes the target. The picker
+leaves those out, because one wrong key would run or delete something on the
+next apply; `chezmoi chattr` still does it by hand. `create` stays, for regular
+files only, because the contents keep their meaning. Offering everything
+`chattr` takes was the alternative.
+
+Removing `encrypted` is offered, though it commits the contents in clear text,
+and chezmoi may push them at once: the preview says so. Leaving it out was the
+alternative, but then an entry encrypted by mistake couldn't be put right.
+
+*Where:* `docs/spec.md` §6 (Files, Attributes).

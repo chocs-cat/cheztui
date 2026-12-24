@@ -226,6 +226,9 @@ is confirmed by typing, not by `enter` alone.
   anything unmanaged (ignored files included) or an external is refused,
   naming what is in the way. The check runs when the plan is prepared and
   again just before the command.
+- What counts is what is on disk now, whatever the entry's type: a file or
+  symlink entry whose target has become a directory is checked the same way.
+  Symlinks aren't followed.
 - An external, or an entry with no source, can't be destroyed.
 
 **Special files** (DEC-43). chezmoi has no command that edits
@@ -458,10 +461,22 @@ anything to any of them (DEC-42).
   select.
 - **Attributes** (`c`) opens a picker filled with the current state, offering
   only what the entry's type takes, and encryption only when chezmoi has it
-  configured. What chezmoi's metadata doesn't report (`exact`, `empty`,
-  `create`, …) comes from a `chezmoi chattr --dry-run`, which prints nothing
-  when the entry already has the attribute; never from source names (DEC-15).
-  Those dry runs come after the pre-flight, like a preview's.
+  configured. It changes attributes, never what an entry is (DEC-49): a file
+  takes `private`, `readonly`, `executable`, `empty`, `template`, `encrypted`
+  and `create`; a directory `private`, `readonly` and `exact`; a symlink
+  `template`; a script `once` or `onchange`, and `before` or `after`.
+  - What chezmoi's metadata doesn't report (`exact`, `empty`, `create`, …)
+    comes from `chezmoi chattr --dry-run`, never from source names (DEC-15).
+    Setting an attribute prints nothing when the entry already has it, and
+    also when the entry can't take it; only then does removing it print
+    nothing too. Those dry runs come after the pre-flight, like a preview's.
+  - It acts on the selection, like Drift's actions. It offers what every
+    entry it takes can have; an attribute only some of them have shows as
+    mixed, and stays as it is on each unless the user sets it.
+  - Only the source changes; the target follows on the next apply. The preview
+    says when that apply would delete files (`exact` on a directory, `empty`
+    removed from an empty file), and that removing `encrypted` puts the
+    contents in the repo in clear text.
 - **Ignore** (`i`) adds a rule to `.chezmoiignore`. chezmoi then leaves the
   target alone; the target and its source both stay, and the preview says so.
 
