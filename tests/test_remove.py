@@ -15,6 +15,7 @@ from cheztui.ops import WriteOps, WritePlan
 from tests.conftest import Scratch, requires_chezmoi
 from tests.fake_write import FakeWrite
 from tests.test_adopt import excluded, ran, rows, shown
+from tests.test_attributes import entries
 from tests.test_ignore import AWKWARD
 from tests.test_ops import recording
 from tests.test_special import committed
@@ -234,6 +235,64 @@ async def test_live_the_way_to_a_symlinked_source_is_never_deleted(scratch: Scra
         ".link": None,
     }
     assert snapshot(scratch) == before
+
+
+ELSEWHERE = '{{ if env "ELSEWHERE" }}'  # false here, true on another machine
+JOINS = "the template in {0} would change a rule added at its end: edit {0} in Files instead"
+
+
+@requires_chezmoi
+@pytest.mark.parametrize("action", ["remove", "ignore", "ignore unmanaged"])
+@pytest.mark.parametrize(
+    "rules",
+    [
+        f"{ELSEWHERE}d/{{{{ end -}}}}",
+        "x\n{{- if env `ELSEWHERE` }}\nd/*\n!d/keep\n{{- end -}}\n",
+        "# chezmoi:template:left-delimiter=<< right-delimiter=>>\n"
+        "<< if env `ELSEWHERE` >>d/<< end ->>\n\n",
+        f"# {{{{ now }}}}\n{ELSEWHERE}d/{{{{ end -}}}} \n",  # never renders twice the same
+    ],
+)
+async def test_live_no_rule_joins_the_line_before_it_elsewhere(
+    scratch: Scratch, action: str, rules: str
+):
+    setup(scratch)
+    name = ".chezmoiremove" if action == "remove" else ".chezmoiignore"
+    (scratch.source / name).write_text(rules)
+    scratch.commit_all("a template")
+    before = snapshot(scratch)
+    write = live_ops(scratch)
+    if action == "remove":
+        plan = await remove(write, scratch, ".file", ".link")
+    elif action == "ignore":
+        plan = await write.prepare_ignore([(await entries(scratch))[".kept"]])
+    else:
+        plan = await write.prepare_ignore_unmanaged(rows(scratch.home, ".file", ".link"))
+    assert set(excluded(plan).values()) == {JOINS.format(name)}
+    assert plan.commands == ()
+    assert snapshot(scratch) == before
+
+
+@requires_chezmoi
+async def test_live_a_template_that_ends_its_line_still_takes_a_rule(
+    scratch: Scratch, monkeypatch: pytest.MonkeyPatch
+):
+    file = setup(scratch)
+    old = "{{- if env `ELSEWHERE` }}\nd/*\n{{- end }}"
+    file.write_text(old)
+    (scratch.home / "d").mkdir()
+    (scratch.home / "d" / "f").write_text("x\n")
+    scratch.commit_all("a template")
+    write = live_ops(scratch)
+    done = await ran(write, await remove(write, scratch, ".file"))
+    assert done.outcome == "ok", done.error
+    assert file.read_text() == f"{old}\n.file\n"
+    assert await ops.removed_targets(scratch.chezmoi()) == {scratch.home / ".file"}
+    monkeypatch.setenv("ELSEWHERE", "1")
+    assert await ops.removed_targets(scratch.chezmoi()) == {
+        scratch.home / ".file",
+        scratch.home / "d" / "f",
+    }
 
 
 @requires_chezmoi

@@ -290,7 +290,9 @@ files, so cheztui writes them in the source itself, on the same write path:
   computes, or that is there twice, is refused, pointing at editing the file. So
   is one next to an action that trims the line break on its side (`-}}` before
   it, `{{-` after it) when, without it, two other rules could be joined on some
-  machine. The file must then render to the same rules less that one, and
+  machine, one sharing its line with an action, and any in a file with a
+  `chezmoi:template:` directive, which can change what an action looks like. The
+  file must then render to the same rules less that one, and
   chezmoi must still read its source; otherwise the file's exact bytes are put
   back. Rules removed together from one file are one write and one commit;
   each file has its own.

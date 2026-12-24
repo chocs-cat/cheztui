@@ -153,6 +153,154 @@ def with_rules(old: bytes, rules: Sequence[str]) -> bytes:
     return old + start + b"".join(os.fsencode(r) + b"\n" for r in rules)
 
 
+# Blanks no file would end with, put before the rules to see if they survive.
+_BLANKS = " \t \t\t \t"
+
+
+def rules_probe(old: bytes, rules: Sequence[str]) -> bytes:
+    """`with_rules`, to render: whether the template would change what is added.
+
+    An action that trims what follows it (`{{ end -}}`) takes the line break
+    before an added rule on every machine, though only a branch that renders
+    elsewhere may show it.
+    """
+    return with_rules(old, [_BLANKS + rules[0], *rules[1:]])
+
+
+def rules_survive(rendered: str, rules: Sequence[str]) -> bool:
+    """Whether a rendered `rules_probe` ends with its rules, on lines of their own."""
+    added = _BLANKS + "".join(f"{r}\n" for r in rules)
+    return rendered.replace("\r\n", "\n").endswith(added)  # a directive can ask for CRLF
+
+
+# --- Lines a template can lose ----------------------------------------------------------
+
+_TRIMMED = " \t\r\n"  # what `{{-` and `-}}` take, as Go has it
+_TOKEN = re.compile(
+    r"""(?P<close>(?:[ \t\r\n]-)?\}\})|"(?:\\.|[^"\\])*"|`[^`]*`|'(?:\\.|[^'\\])*'|.""", re.DOTALL
+)
+_WORD = re.compile(r"\s*(?:(?P<set>\$\w*\s*:?=)|(?P<word>[a-z]+)\b)")
+_OPENERS = frozenset({"if", "with", "range", "define", "block"})
+
+
+@dataclass(frozen=True)
+class _Piece:
+    """A template's text or action: `text[start:end]`."""
+
+    start: int
+    end: int
+    word: str = ""  # an action's keyword; `=` for one that prints nothing
+    trims_before: bool = False
+    trims_after: bool = False
+
+
+def _pieces(text: str) -> list[_Piece] | None:
+    """Text and actions in turn, text first and last; None if it can't be told."""
+    pieces = []
+    at = 0
+    while (start := text.find("{{", at)) >= 0:
+        pieces.append(_Piece(at, start))
+        inside = start + 2
+        before = text[inside : inside + 1] == "-" and text[inside + 1 : inside + 2] in [*_TRIMMED]
+        inside += 2 * before
+        if text.startswith("/*", inside):
+            word = "="
+            end = text.find("*/", inside)
+            close = _TOKEN.match(text, end + 2) if end >= 0 else None
+        else:
+            said = _WORD.match(text, inside)
+            word = "" if said is None else "=" if said["set"] else said["word"]
+            close = next((t for t in _TOKEN.finditer(text, inside) if t["close"]), None)
+        if close is None or close["close"] is None:
+            return None
+        at = close.end()
+        pieces.append(_Piece(start, at, word, before, len(close["close"]) > 2))
+    return [*pieces, _Piece(at, len(text))]
+
+
+def _flow(pieces: Sequence[_Piece]) -> dict[int, list[int]] | None:
+    """Where the output can go on after each action that prints nothing itself.
+
+    An action that isn't in it may print, or go where this doesn't follow.
+    """
+    flow: dict[int, list[int]] = {}
+    opened: list[list[int]] = []  # each opener's index, then those of its `else`s
+    for i in range(1, len(pieces), 2):
+        word = pieces[i].word
+        if word == "=":
+            flow[i] = [i + 1]
+        elif word in _OPENERS:
+            opened.append([i])
+        elif word in ("else", "end"):
+            if not opened:
+                return None
+            opened[-1].append(i)
+            if word == "end":
+                block = opened.pop()
+                opener = pieces[block[0]].word
+                if opener in ("define", "block"):
+                    continue
+                again = [block[0] + 1] if opener == "range" else []
+                flow[block[0]] = [j + 1 for j in block]
+                flow.update((j, [i + 1, *again]) for j in block[1:])
+    return None if opened else flow
+
+
+def can_lose(text: str, lines: Collection[int]) -> bool:
+    """Whether taking those lines out of a template, by index, leaves every other
+    line of what it renders to as it was, on any machine.
+
+    Each must be text alone. One next to an action that trims on its side is what
+    keeps that action's output off another line. False when it can't be told.
+    """
+    if "chezmoi:template:" in text:  # a directive: it can change the delimiters
+        return False
+    pieces = _pieces(text)
+    flow = _flow(pieces) if pieces is not None else None
+    if pieces is None or flow is None:
+        return False
+    spans, at = [], 0
+    for i, line in enumerate(text.split("\n")):
+        end = min(at + len(line) + 1, len(text))
+        if i in lines:
+            spans.append((at, end))
+        at = end
+
+    def trims(i: int, side: str) -> bool:
+        return 0 <= i < len(pieces) and getattr(pieces[i], side)
+
+    def ends_the_line(i: int, seen: set[int]) -> bool:
+        """Whether whatever is rendered from piece `i` on starts with a line break."""
+        if i in seen:
+            return True
+        seen.add(i)
+        if i % 2:
+            return i in flow and all(ends_the_line(j, seen) for j in flow[i])
+        said = text[pieces[i].start : pieces[i].end]
+        said = said.lstrip(_TRIMMED) if trims(i - 1, "trims_after") else said
+        said = said.rstrip(_TRIMMED) if trims(i + 1, "trims_before") else said
+        said = said.lstrip(" \t\r")
+        if said:
+            return said[0] == "\n"
+        return i + 1 == len(pieces) or ends_the_line(i + 1, seen)
+
+    for start, end in spans:
+        i = next((i for i in range(0, len(pieces), 2) if pieces[i].end >= end), None)
+        if i is None or pieces[i].start > start:
+            return False
+        kept, at = ["", ""], pieces[i].start
+        for s, e in (*spans, (pieces[i].end, pieces[i].end)):
+            if pieces[i].start <= s and e <= pieces[i].end:
+                kept[at >= end] += text[at:s]
+                at = e
+        before, after = (part.strip(_TRIMMED) for part in kept)
+        if not before and trims(i - 1, "trims_after"):
+            return False
+        if not after and trims(i + 1, "trims_before") and not ends_the_line(i + 1, set()):
+            return False
+    return True
+
+
 def editor_argv(
     path: Path, command: str, args: Sequence[str], environ: Mapping[str, str]
 ) -> tuple[str, ...]:

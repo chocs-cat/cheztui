@@ -157,7 +157,10 @@ own source is never taken. To change your mind, take the rule out of
 Under the tree are the ignore rules in effect on this machine, each with the
 `.chezmoiignore` it comes from. `u` takes one out, or every selected one, after a
 preview; what it hid is then managed, or listed as unmanaged, again. A rule that
-a template computes, or that is there twice, is left out: edit the file instead.
+a template computes, that is there twice, or whose line keeps a template from
+joining two others is left out: edit the file instead. For the same reason, neither
+`i` nor `X` adds to a file whose template ends in an action that trims what
+follows it, such as `{{ end -}}`.
 
 ### Scripted edits
 

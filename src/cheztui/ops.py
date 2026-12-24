@@ -2633,6 +2633,10 @@ class WriteOps:
             old = _rules_file(file)
         except OSError as e:
             return replace(plan, error=f"can't use {file.name}: {e.strerror}")
+        reason = await self._cant_add_to(file, old or b"", lines, masker)
+        if reason is not None:
+            left_out = (e if e.excluded else _left_out(e, reason) for e in entries)
+            return replace(plan, entries=tuple(left_out))
         name = _in_tree(file, pf.working_tree)
         diff = unified_diff(_decode(old or b""), _decode(with_rules(old or b"", lines)), name)
         diff = masker.mask(diff, file, diff=True, whole=whole).text
@@ -2641,6 +2645,25 @@ class WriteOps:
             plan,
             entries=tuple(e if e.excluded else replace(e, diff=diff) for e in entries),
             commands=(WriteCommand(action, tuple(chosen), (), False, rules=rules),),
+        )
+
+    async def _cant_add_to(
+        self, file: Path, old: bytes, lines: Sequence[str], masker: Masker
+    ) -> str | None:
+        """Why a rules file takes no rule: its template would join one to the line
+        before it, here or where another branch renders (spec §5 *Rules*)."""
+        probe = special.rules_probe(old, lines)
+        try:
+            rendered = await _render_rules(self.chezmoi, masker, file, probe)
+        except ChezmoiError as e:
+            whole = bool(_rules_masking(masker, file, old))
+            why = mask_diagnostic(masker, failure_message(e), whole=whole)
+            return f"{file.name} doesn't render now: {why}"
+        if special.rules_survive(rendered, lines):
+            return None
+        return (
+            f"the template in {file.name} would change a rule added at its end:"
+            f" edit {file.name} in Files instead"
         )
 
     async def _add_rules(
@@ -2780,12 +2803,18 @@ class WriteOps:
                     same = await self._read_rules(masker, file.path, new) == less
                 except ChezmoiError:
                     same = False
-                if same:
+                if same and not special.can_lose(os.fsdecode(old), [*lines, *at]):
+                    reason = (
+                        "without its line, the template could change another rule"
+                        f" on some machine: {edit}"
+                    )
+                elif same:
                     lines += at
                     taken.append(i)
                     left = less
                     continue
-                reason = f"taking its line out doesn't take out that rule alone: {edit}"
+                else:
+                    reason = f"taking its line out doesn't take out that rule alone: {edit}"
             leave_out([i], reason)
         if not taken:
             return None

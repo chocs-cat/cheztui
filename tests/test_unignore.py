@@ -203,6 +203,76 @@ async def test_live_a_rule_that_isnt_one_line_is_left_out(
     assert snapshot(scratch) == before
 
 
+IF = "{{- if env `ELSEWHERE` }}"  # false here, true on another machine
+
+
+@requires_chezmoi
+@pytest.mark.parametrize(
+    "rules",
+    [
+        f"{IF}\ny\n{{{{- end -}}}}\nx\nz\n",  # yz there
+        f"a\nx\n{IF}y{{{{ end }}}}\n",  # ay there
+        "a\nx\n{{- if not (env `ELSEWHERE`) }}\ny\n{{- end }}z\n",  # az there
+        "a\nx # {{ if env `ELSEWHERE` }}{{ `\\ny` }}{{ end }}\n",  # y goes too, there
+        "# chezmoi:template:left-delimiter=<< right-delimiter=>>\n"
+        "a\nx\n<<- if env `ELSEWHERE` >>y<< end >>\n",
+    ],
+)
+async def test_live_a_rule_that_keeps_others_apart_elsewhere_is_left_out(
+    scratch: Scratch, rules: str
+):
+    write_files(scratch, {".chezmoiignore": rules})
+    scratch.commit_all("setup")
+    before = snapshot(scratch)
+    plan = await unignore(live_ops(scratch), scratch, "x")
+    (reason,) = why(plan)
+    assert reason == (
+        f"without its line, the template could change another rule on some machine: {EDIT}"
+    )
+    assert plan.commands == ()
+    assert snapshot(scratch) == before
+
+
+@requires_chezmoi
+@pytest.mark.parametrize(
+    "rules",
+    [
+        f"a\nx\n{IF}\ny\n{{{{- end }}}}\nz\n",
+        f"a\nx\n{IF}\ny\n{{{{- else }}}}\nw\n{{{{- end }}}}",
+        f"{IF}\ny\n{{{{- end -}}}}\na\nx\nz\n",
+    ],
+)
+async def test_live_a_rule_beside_a_harmless_trim_is_taken_out(
+    scratch: Scratch, monkeypatch: pytest.MonkeyPatch, rules: str
+):
+    write_files(scratch, {".chezmoiignore": rules})
+    scratch.commit_all("setup")
+    monkeypatch.setenv("ELSEWHERE", "1")
+    there = [r.text for r in await found(scratch)]
+    monkeypatch.delenv("ELSEWHERE")
+    write = live_ops(scratch)
+    done = await ran(write, await unignore(write, scratch, "x"))
+    assert done.outcome == "ok", done.error
+    monkeypatch.setenv("ELSEWHERE", "1")
+    assert [r.text for r in await found(scratch)] == [r for r in there if r != "x"]
+
+
+@pytest.mark.parametrize(
+    ("text", "lines", "can"),
+    [
+        ("a\nx\ny\n{{- if .c }}b{{ end }}", {1}, True),  # y still keeps them apart
+        ("a\nx\ny\n{{- if .c }}b{{ end }}", {1, 2}, False),
+        ("a\nx\n{{- /* }} */ -}}\nb", {1}, False),
+        ('a\nx\n{{- $v := "}}" }}\nb', {1}, True),
+        ("a\nx\n{{- .v }}\n", {1}, False),
+        ("{{ range .l }}a\nx\n{{- end }}\n", {1}, False),  # the next round's a
+        ("a\nx\n{{- if", {1}, False),
+    ],
+)
+def test_lines_a_template_can_lose(text, lines, can):
+    assert special.can_lose(text, lines) == can
+
+
 @requires_chezmoi
 async def test_live_a_removal_that_breaks_chezmoi_is_put_back(scratch: Scratch):
     write_files(
