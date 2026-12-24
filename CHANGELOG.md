@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.2.0](https://github.com/chocs-cat/cheztui/compare/v0.1.2...v0.2.0) (2026-12-24)
+
+
+### Features
+
+* **adopt:** find unmanaged files and add or ignore them ([#107](https://github.com/chocs-cat/cheztui/issues/107)) ([d959acf](https://github.com/chocs-cat/cheztui/commit/d959acf10a7a9d88b3ab6606117a0661cb2e7007)), refs [#81](https://github.com/chocs-cat/cheztui/issues/81)
+* **adopt:** list and remove ignore rules, and delete files on every machine ([#115](https://github.com/chocs-cat/cheztui/issues/115)) ([5ec9e57](https://github.com/chocs-cat/cheztui/commit/5ec9e57e752c05c43d16b97e54d6dba8d557d267))
+* **files:** change attributes and destroy entries from the Files view ([#96](https://github.com/chocs-cat/cheztui/issues/96)) ([869c1b3](https://github.com/chocs-cat/cheztui/commit/869c1b36419b7876895ae1ef188aa9c42450622c))
+* **files:** edit chezmoi's special files and ignore entries from the Files view ([#103](https://github.com/chocs-cat/cheztui/issues/103)) ([896ec3b](https://github.com/chocs-cat/cheztui/commit/896ec3b97ccbb07156ace1d35792e56339be0d09))
+* list every managed file with cheztui files and the Files view ([#91](https://github.com/chocs-cat/cheztui/issues/91)) ([15bd4cc](https://github.com/chocs-cat/cheztui/commit/15bd4cc962b13e4322930f95550efd8f0ccb7e1c))
+
+
+### Bug Fixes
+
+* **chezmoi:** report a failed read when others are still starting ([#125](https://github.com/chocs-cat/cheztui/issues/125)) ([12b2d8b](https://github.com/chocs-cat/cheztui/commit/12b2d8bab4c54ccdb051d3db26cc0d95c61284e4)), refs [#93](https://github.com/chocs-cat/cheztui/issues/93)
+* **files:** don't set exact on a directory holding a pipe or socket ([#128](https://github.com/chocs-cat/cheztui/issues/128)) ([72cefc2](https://github.com/chocs-cat/cheztui/commit/72cefc242146982b7fbce04e25a12bfdb7422d30)), refs [#109](https://github.com/chocs-cat/cheztui/issues/109)
+* leave deletions unticked in apply-all and externals out of a directory forget ([#86](https://github.com/chocs-cat/cheztui/issues/86)) ([1023b4e](https://github.com/chocs-cat/cheztui/commit/1023b4e8cf571efadc16b3f10bbfc14835dc221f)), refs [#24](https://github.com/chocs-cat/cheztui/issues/24)
+* **secrets:** mask chezmoi:modify-template files that call a password manager ([#122](https://github.com/chocs-cat/cheztui/issues/122)) ([dabc37a](https://github.com/chocs-cat/cheztui/commit/dabc37aed39ec9adefcc7194259b8aabe2fe37fa)), refs [#120](https://github.com/chocs-cat/cheztui/issues/120)
+* **secrets:** mask template scripts that call a password manager whole ([#119](https://github.com/chocs-cat/cheztui/issues/119)) ([86a0f16](https://github.com/chocs-cat/cheztui/commit/86a0f16cdca766b952fb87897181d26843afae21)), refs [#98](https://github.com/chocs-cat/cheztui/issues/98)
+* **tui:** let a running write finish before quitting ([#130](https://github.com/chocs-cat/cheztui/issues/130)) ([7fea175](https://github.com/chocs-cat/cheztui/commit/7fea1756393718468782bc8c1ef3dad1e82f4c5d)), refs [#127](https://github.com/chocs-cat/cheztui/issues/127) [#126](https://github.com/chocs-cat/cheztui/issues/126)
+* **tui:** preview a write whose rows were all left out ([#82](https://github.com/chocs-cat/cheztui/issues/82)) ([4500ba9](https://github.com/chocs-cat/cheztui/commit/4500ba95a0b21e2a9b85a3fc2aa70627ed632278)), refs [#44](https://github.com/chocs-cat/cheztui/issues/44)
+
 ## [0.1.2](https://github.com/chocs-cat/cheztui/compare/v0.1.1...v0.1.2) (2026-12-18)
 
 
