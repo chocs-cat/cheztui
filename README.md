@@ -12,11 +12,10 @@ merge. Every write shows a preview first, and the result names the commit
 chezmoi made. A `--json` CLI covers the same ground for scripts and coding
 agents, including `cheztui edit` for safe scripted edits to managed files.
 
-**Status:** v0.1 is the Drift view and the agent CLI (`status`, `verify`,
-`edit`, `add`); v0.2 is adding the Files view (and `cheztui files`) and Adopt
-(and `cheztui unmanaged`).
-The other views in [docs/spec.md](docs/spec.md) arrive with the later
-[milestones](https://github.com/chocs-cat/cheztui/milestones).
+**Status:** v0.1 brought the Drift view and the agent CLI (`status`, `verify`,
+`edit`, `add`); v0.2 adds the Files view (and `cheztui files`) and Adopt (and
+`cheztui unmanaged`). The other views in [docs/spec.md](docs/spec.md) arrive
+with the later [milestones](https://github.com/chocs-cat/cheztui/milestones).
 
 ## Install
 

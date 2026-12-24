@@ -65,6 +65,9 @@ DEC-27 to DEC-30), one instance per front end:
   argv of one command per action group. Previews run only after a
   pre-flight that doesn't block. `WritePlan.with_selection` re-ticks a plan
   without running anything.
+- `read_attributes(rows)` asks chezmoi what the attribute picker shows, after
+  a pre-flight, and `prepare_attributes` plans the changes as one `chattr`
+  (spec §6 *Attributes*, DEC-49).
 - `execute(plan, confirmed=…)` re-runs the pre-flight before each command,
   runs it once, and reports the commit from `HEAD` before and after, the
   push state, and masked output, stopping at the first failure. A plan
@@ -100,7 +103,7 @@ the dry run and the masking with `cheztui add`, and just before any `add` runs,
 `execute` checks again that nothing it names has become managed.
 
 Plans and results hold masked text only: raw chezmoi output stays inside
-the write path. The scripted CLI commands and the Drift view's actions
+the write path. The scripted CLI commands and the views' actions
 drive `WriteOps`, and both word a command's result with `ops.outcome_line`
 (DEC-35); the TUI only lays out, suspends and logs. Tests also drive
 `WriteOps` directly, with `tests/fake_write.py` for fakes and the scratch
