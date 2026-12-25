@@ -65,13 +65,19 @@ DEC-27 to DEC-30), one instance per front end:
   argv of one command per action group. Previews run only after a
   pre-flight that doesn't block. `WritePlan.with_selection` re-ticks a plan
   without running anything.
+- Every method that prepares something and can meet chezmoi's state lock is
+  marked `@_prepares`: when one of its commands finds the lock held, it waits
+  for the other write and starts over from the pre-flight (`Chezmoi.afresh`,
+  spec §10). Never retry a dry run by itself: under auto-commit it commits
+  whatever is uncommitted by then.
 - `read_attributes(rows)` asks chezmoi what the attribute picker shows, after
   a pre-flight, and `prepare_attributes` plans the changes as one `chattr`
   (spec §6 *Attributes*, DEC-49).
 - `execute(plan, confirmed=…)` re-runs the pre-flight before each command,
   runs it once, and reports the commit from `HEAD` before and after, the
   push state, and masked output, stopping at the first failure. A plan
-  only describes a write; executing it always checks again.
+  only describes a write; executing it always checks again, and never waits
+  for the lock.
 - Scripted `edit` and `add` (§8) build one-entry plans and execute through
   the same path, with verification afterwards. Scripted edits use the
   internal `_editor`, a 0600 temporary spec and an expected-result hash

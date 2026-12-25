@@ -142,7 +142,9 @@ state reset, external refresh, edit, update) goes through one path (DEC-8):
    stray files. When it doesn't auto-commit, the stray files are a warning.
    The pre-flight runs before the preview's dry run, because chezmoi
    auto-commits a dirty tree even on a `--dry-run` of a command that writes
-   the source.
+   the source. A preview that had to wait for another chezmoi write (§10)
+   starts over from the pre-flight, so an edit made during the wait blocks it
+   instead of being committed.
 2. **Preview modal.** The exact command, the targets, and a masked dry-run
    result per target. Apply, forget and destroy run with `--force`, in the dry
    run and for real: the modal is the confirmation, and without `--force`
@@ -173,6 +175,9 @@ not authorization to bypass pre-flight later.
   tree with auto-commit on blocks the remaining commands; a changed source,
   destination or working tree requires a new plan. This does not lock out
   external edits between the check and the command.
+- Once a write is confirmed, nothing waits for another chezmoi write (§10)
+  until the command has run: a check that finds the state locked refuses the
+  command.
 - `HEAD` is read immediately before and after each command, even a failed
   one. A commit is reported only when the SHA changed (an unborn `HEAD`
   becoming a commit included).
@@ -1077,6 +1082,14 @@ src/cheztui/
 - Errors: chezmoi missing, too old, or printing output its parser can't read
   is "chezmoi missing or broken" (CLI exit 3); a chezmoi command that exits
   non-zero is a failure carrying its stderr.
+- chezmoi locks its persistent state: reads share the lock, and a write holds it
+  alone until it ends, its commit, push and scripts included. A read that finds it
+  held, by cheztui's own write or another program's, is run again until the write
+  ends, for 30 seconds at most; then chezmoi's error is the failure. What takes
+  several commands (a write's preparation, the Drift, Files and Adopt reads) starts
+  over from its first one instead, so nothing it checked is older than the wait. No
+  dry run is run again on its own, since it can commit (§5 *Pre-flight*), and no
+  write at all, since it may have got part-way.
 - `git.py` runs git in chezmoi's `workingTree` (from `dump-config`), with
   `GIT_OPTIONAL_LOCKS=0` so its reads never take the index lock from a
   chezmoi write.
