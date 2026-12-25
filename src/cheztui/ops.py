@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import errno
+import functools
 import hashlib
 import json
 import os
@@ -24,11 +26,19 @@ import shlex
 import stat
 import sys
 import tempfile
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
 from itertools import islice
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Any, Concatenate, Literal, ParamSpec, TypeVar
 
 from cheztui import special
 from cheztui.chezmoi import (
@@ -37,6 +47,7 @@ from cheztui.chezmoi import (
     ChezmoiFailed,
     DumpEntry,
     EntryState,
+    LockHeld,
     ManagedEntry,
     StatusRow,
 )
@@ -59,6 +70,9 @@ from cheztui.special import (
     with_rules,
     without_lines,
 )
+
+_T = TypeVar("_T")
+_P = ParamSpec("_P")
 
 Direction = Literal["you", "src", "both", "run"]
 Kind = Literal["file", "dir", "symlink", "script", "remove"]
@@ -258,6 +272,19 @@ def build_drift(
 _Listed = dict[str, ManagedEntry]
 
 
+def _afresh(
+    read: Callable[Concatenate[Chezmoi, _P], Awaitable[_T]],
+) -> Callable[Concatenate[Chezmoi, _P], Coroutine[Any, Any, _T]]:
+    """A read of several commands, started over when one had to wait for the lock:
+    what the others said may predate the write (spec §10)."""
+
+    @functools.wraps(read)
+    async def started_over(chezmoi: Chezmoi, *args: _P.args, **kwargs: _P.kwargs) -> _T:
+        return await chezmoi.afresh(lambda cz: read(cz, *args, **kwargs))
+
+    return started_over
+
+
 async def _managed_lists(chezmoi: Chezmoi) -> tuple[_Listed, _Listed, _Listed, _Listed, _Listed]:
     """The `managed` lists Drift and Files both read: everything, the templates,
     the encrypted, the externals, and everything but the externals (DEC-47)."""
@@ -270,6 +297,7 @@ async def _managed_lists(chezmoi: Chezmoi) -> tuple[_Listed, _Listed, _Listed, _
     )
 
 
+@_afresh
 async def drift(chezmoi: Chezmoi) -> Drift:
     """Read chezmoi and build the Drift model; with no drift, `status` is the only call."""
     status = [row for row in await chezmoi.status() if row.second != " "]
@@ -353,6 +381,7 @@ def build_files(
     return tuple(entries)
 
 
+@_afresh
 async def files(chezmoi: Chezmoi, drifted: Awaitable[Drift] | None = None) -> tuple[FileEntry, ...]:
     """Read chezmoi and build the managed list.
 
@@ -505,6 +534,7 @@ async def _unmanaged_under(chezmoi: Chezmoi, roots: Sequence[Path]) -> tuple[Unm
     return _unmanaged_entries(p for p in listed if _inside(p, removed) is None)
 
 
+@_afresh
 async def unmanaged(
     chezmoi: Chezmoi, adopt: AdoptConfig, paths: Sequence[str | Path] = ()
 ) -> tuple[UnmanagedEntry, ...]:
@@ -524,6 +554,7 @@ class Unmanaged:
     failed: Mapping[Path, ChezmoiError] = field(default_factory=dict)  # by directory
 
 
+@_afresh
 async def read_adopt(chezmoi: Chezmoi, adopt: AdoptConfig, opened: Collection[Path]) -> Unmanaged:
     """What is unmanaged under `adopt.roots`, with the children of each directory
     in `opened` that is still listed. One that can't be read fails alone."""
@@ -1411,9 +1442,6 @@ def left_out_line(entry: WriteEntry) -> str:
     return f"left out of {name}: {entry.name} ({entry.excluded})"
 
 
-_T = TypeVar("_T")
-
-
 def _whole_masker() -> Masker:
     # Whole masking needs no destination: the globs never decide it.
     return Masker(SecretsConfig(), Path("/"))
@@ -1465,6 +1493,17 @@ async def sanitized(awaitable: Awaitable[_T], masker: Masker | None, *, whole: b
 
 
 @dataclass(frozen=True)
+class _Edit:
+    """A scripted edit ready to run: `expected` is the sha256 of the source after it."""
+
+    result: ScriptResult
+    preflight: Preflight
+    entry: WriteEntry
+    source: Path
+    expected: str
+
+
+@dataclass(frozen=True)
 class Refusal:
     message: str
     stray: tuple[str, ...] = ()
@@ -1503,6 +1542,20 @@ def display_target(target: Path) -> str:
     return str(target)
 
 
+def _prepares(
+    method: Callable[Concatenate[WriteOps, _P], Awaitable[_T]],
+) -> Callable[Concatenate[WriteOps, _P], Coroutine[Any, Any, _T]]:
+    """A preparation, started over from its pre-flight when a command in it had to
+    wait for chezmoi's lock: a dry run on an older one could commit an edit made
+    during the wait (spec §5 Pre-flight, §10)."""
+
+    @functools.wraps(method)
+    async def started_over(self: WriteOps, *args: _P.args, **kwargs: _P.kwargs) -> _T:
+        return await self.chezmoi.afresh(lambda cz: method(self.running(cz), *args, **kwargs))
+
+    return started_over
+
+
 class WriteOps:
     """The one write path (DEC-8): pre-flight, prepare, execute.
 
@@ -1517,6 +1570,12 @@ class WriteOps:
         self.config = config
         self._git_runner = git_runner if git_runner is not None else run_subprocess
         self._lock = asyncio.Lock()
+
+    def running(self, chezmoi: Chezmoi) -> WriteOps:
+        """The same write path, its lock included, over another `Chezmoi`."""
+        ops = copy.copy(self)
+        ops.chezmoi = chezmoi
+        return ops
 
     def git(self, preflight: Preflight) -> Git:
         """Git in chezmoi's effective working tree (spec §10, DEC-23)."""
@@ -1558,6 +1617,54 @@ class WriteOps:
         reveal: bool = False,
     ) -> ScriptResult | Refusal:
         target = normalize_target(target)
+        name = display_target(target)
+        planned = await self._plan_edit(target, spec, dry_run, allow_drift, reveal)
+        if not isinstance(planned, _Edit):
+            return planned
+        # execute takes the same lock and rechecks pre-flight (DEC-27).
+        fd, temp_name = tempfile.mkstemp(prefix="cheztui-edit-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"spec": spec.raw, "sha256": planned.expected}, f)
+            # -P keeps the working directory off sys.path (§8 step 7, DEC-18).
+            editor = shlex.join([sys.executable, "-P", "-m", "cheztui", "_editor"])
+            args = (
+                "edit",
+                "--apply",
+                "--hardlink=false",
+                *(("--force",) if allow_drift else ()),
+                str(target),
+            )
+            prefix = tuple(self.chezmoi.argv())
+            command = WriteCommand(
+                "edit",
+                (target,),
+                (*prefix, *args),
+                False,
+                (("EDITOR", editor), ("VISUAL", editor), ("CHEZTUI_EDIT_SPEC", temp_name)),
+            )
+            plan = WritePlan(planned.preflight, (planned.entry,), (command,), prefix=prefix)
+            outcome = await self.execute(plan, confirmed=True)
+        finally:
+            Path(temp_name).unlink(missing_ok=True)
+        result_or_refusal = self._script_result(planned.result, outcome)
+        if isinstance(result_or_refusal, Refusal) or result_or_refusal.error is not None:
+            return result_or_refusal
+        actual, verified = await asyncio.gather(
+            self._edit_bytes(planned.source, planned.result.encrypted), self.chezmoi.verify(target)
+        )
+        verified = verified and hashlib.sha256(actual).hexdigest() == planned.expected
+        return replace(
+            result_or_refusal,
+            verified=verified,
+            error=None if verified else f"{name} doesn't verify after the edit",
+        )
+
+    @_prepares
+    async def _plan_edit(
+        self, target: Path, spec: Spec, dry_run: bool, allow_drift: bool, reveal: bool
+    ) -> _Edit | ScriptResult | Refusal:
+        """What there is to run, or the outcome when there is nothing."""
         name = display_target(target)
         async with self._lock:
             managed = await self._managed_at(target)
@@ -1631,45 +1738,7 @@ class WriteOps:
             write_entry = await self._masking(
                 WriteEntry(target, source, "edit", True), tags, masker
             )
-            prefix = tuple(self.chezmoi.argv())
-            expected = sha256(new)
-        # execute takes the same lock and rechecks pre-flight (DEC-27).
-        fd, temp_name = tempfile.mkstemp(prefix="cheztui-edit-", suffix=".json")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump({"spec": spec.raw, "sha256": expected}, f)
-            # -P keeps the working directory off sys.path (§8 step 7, DEC-18).
-            editor = shlex.join([sys.executable, "-P", "-m", "cheztui", "_editor"])
-            args = (
-                "edit",
-                "--apply",
-                "--hardlink=false",
-                *(("--force",) if allow_drift else ()),
-                str(target),
-            )
-            command = WriteCommand(
-                "edit",
-                (target,),
-                (*prefix, *args),
-                False,
-                (("EDITOR", editor), ("VISUAL", editor), ("CHEZTUI_EDIT_SPEC", temp_name)),
-            )
-            plan = WritePlan(pf, (write_entry,), (command,), prefix=prefix)
-            outcome = await self.execute(plan, confirmed=True)
-        finally:
-            Path(temp_name).unlink(missing_ok=True)
-        result_or_refusal = self._script_result(result, outcome)
-        if isinstance(result_or_refusal, Refusal) or result_or_refusal.error is not None:
-            return result_or_refusal
-        actual, verified = await asyncio.gather(
-            self._edit_bytes(source, is_encrypted), self.chezmoi.verify(target)
-        )
-        verified = verified and hashlib.sha256(actual).hexdigest() == expected
-        return replace(
-            result_or_refusal,
-            verified=verified,
-            error=None if verified else f"{name} doesn't verify after the edit",
-        )
+            return _Edit(result, pf, write_entry, source, sha256(new))
 
     async def _managed_at(self, target: Path) -> dict[str, ManagedEntry]:
         """chezmoi's managed entries at `target`, none when it is outside the destination.
@@ -1725,6 +1794,32 @@ class WriteOps:
         reveal: bool = False,
     ) -> ScriptResult | Refusal:
         target = normalize_target(target)
+        name = display_target(target)
+        planned = await self._plan_add(target, template, encrypt, dry_run, reveal)
+        if isinstance(planned, (ScriptResult, Refusal)):
+            return planned
+        result, plan = planned
+        outcome = await self.execute(plan, confirmed=True)
+        result_or_refusal = self._script_result(result, outcome)
+        if isinstance(result_or_refusal, Refusal) or result_or_refusal.error is not None:
+            return result_or_refusal
+        managed = await sanitized(self.chezmoi.managed(targets=[target]), None, whole=True)
+        entry_after = next((e for e in managed.values() if e.absolute == target), None)
+        if entry_after is None:
+            return replace(result_or_refusal, verified=False, error="chezmoi added nothing")
+        verified = await self.chezmoi.verify(target)
+        return replace(
+            result_or_refusal,
+            source=entry_after.source_absolute,
+            verified=verified,
+            error=None if verified else f"{name} doesn't verify after the add",
+        )
+
+    @_prepares
+    async def _plan_add(
+        self, target: Path, template: bool, encrypt: bool, dry_run: bool, reveal: bool
+    ) -> tuple[ScriptResult, WritePlan] | ScriptResult | Refusal:
+        """What there is to run, or the outcome when there is nothing."""
         name = display_target(target)
         async with self._lock:
             # Outside the destination, the add dry run gives the refusal (§8, DEC-32).
@@ -1789,22 +1884,7 @@ class WriteOps:
                 True,
                 masking=masking,
             )
-            plan = WritePlan(pf, (entry,), (command,), prefix=prefix)
-        outcome = await self.execute(plan, confirmed=True)
-        result_or_refusal = self._script_result(result, outcome)
-        if isinstance(result_or_refusal, Refusal) or result_or_refusal.error is not None:
-            return result_or_refusal
-        managed = await sanitized(self.chezmoi.managed(targets=[target]), None, whole=True)
-        entry_after = next((e for e in managed.values() if e.absolute == target), None)
-        if entry_after is None:
-            return replace(result_or_refusal, verified=False, error="chezmoi added nothing")
-        verified = await self.chezmoi.verify(target)
-        return replace(
-            result_or_refusal,
-            source=entry_after.source_absolute,
-            verified=verified,
-            error=None if verified else f"{name} doesn't verify after the add",
-        )
+            return result, WritePlan(pf, (entry,), (command,), prefix=prefix)
 
     # --- What adding shares: `cheztui add` and Adopt's `a` (spec §6 Adopt, §8) ---
 
@@ -1909,6 +1989,7 @@ class WriteOps:
 
     # --- Adopt (spec §6 Adopt; DEC-48, DEC-52) -----------------------------------
 
+    @_prepares
     async def read_add(self, rows: Sequence[UnmanagedEntry]) -> AddChoice:
         """The flags every chosen entry can take, for the picker."""
         async with self._lock:
@@ -1932,6 +2013,7 @@ class WriteOps:
             offered = tuple(flag for flag in ADD_FLAGS if flag in shared)
             return replace(found, offered=offered, needs_follow=links)
 
+    @_prepares
     async def prepare_add(
         self, rows: Sequence[UnmanagedEntry], flags: Collection[AddFlag] = ()
     ) -> WritePlan:
@@ -2097,6 +2179,7 @@ class WriteOps:
         next apply (spec §6 *Delete on every machine*; DEC-46, DEC-53)."""
         return await self._prepare_unmanaged_rules("remove", rows)
 
+    @_prepares
     async def _prepare_unmanaged_rules(
         self, action: Literal["ignore", "remove"], rows: Sequence[UnmanagedEntry]
     ) -> WritePlan:
@@ -2156,6 +2239,7 @@ class WriteOps:
         ticked = {r.target for r in rows if r.direction in ("src", "run") and not _deletes(r)}
         return await self._prepare([("apply", rows)], ticked=ticked)
 
+    @_prepares
     async def _prepare(
         self,
         groups: Sequence[tuple[Action, Sequence[ActionRow]]],
@@ -2263,6 +2347,7 @@ class WriteOps:
 
     # --- Attributes (spec §6 Files *Attributes*; DEC-15, DEC-49, DEC-50) ----
 
+    @_prepares
     async def read_attributes(self, rows: Sequence[FileEntry]) -> Attributes:
         """The entries' current attributes, for the picker.
 
@@ -2302,6 +2387,7 @@ class WriteOps:
                 state.append((attribute, _all_or_none([r.target not in unset for r in taken])))
             return replace(found, state=tuple(state))
 
+    @_prepares
     async def prepare_attributes(
         self, rows: Sequence[FileEntry], changes: Mapping[Attribute, bool]
     ) -> WritePlan:
@@ -2614,6 +2700,7 @@ class WriteOps:
                 prefix=tuple(self.chezmoi.argv()),
             )
 
+    @_prepares
     async def prepare_ignore(self, rows: Sequence[FileEntry]) -> WritePlan:
         """Add an ignore rule for each entry (spec §5 *Rules*, §6 Files *Ignore*).
 
@@ -3102,7 +3189,10 @@ class WriteOps:
         interactive = any(c.interactive for c in plan.commands)
         if interactive and interactive_runner is None and not dry_run:
             raise ValueError("an interactive command needs a runner")
-        task = asyncio.ensure_future(self._execute(plan, interactive_runner, interactive_env))
+        # Nothing in it waits for chezmoi's lock: the wait couldn't be cancelled, and
+        # the command would run on a pre-flight from before it (spec §10).
+        ops = self.running(replace(self.chezmoi, lock_wait=0.0))
+        task = asyncio.ensure_future(ops._execute(plan, interactive_runner, interactive_env))
         return await _uncancellable(task)
 
     async def _execute(
@@ -3166,13 +3256,16 @@ class WriteOps:
         def mask(text: str) -> str:
             return mask_diagnostic(masker, text, whole=whole)
 
+        # The first check that finds the lock held ends them all: another's dry run
+        # would come after chezmoi's own second of waiting.
+        checks = self.running(replace(self.chezmoi, stop_on_lock=True))
         try:
             before = await git.head()
             if command.action == "destroy":
                 # Again, on what is there now: a preview can stay open (DEC-44).
-                reasons = await self._in_the_way(command.targets, pf)
+                reasons = await checks._in_the_way(command.targets, pf)
             elif command.action == "chattr" and "+exact" in plan.modifiers.split(","):
-                reasons = await self._cant_all_be_exact(command.targets, pf)
+                reasons = await checks._cant_all_be_exact(command.targets, pf)
             else:
                 reasons = {}
             if reasons:
@@ -3180,10 +3273,10 @@ class WriteOps:
                 return _refused(command, text)
             if command.action == "add" or (command.rules and command.rules.kinds):
                 # Again too: what was unmanaged at the preview may not be now.
-                reason = await self._cant_adopt(command, pf)
+                reason = await checks._cant_adopt(command, pf)
                 if reason is not None:
                     return _refused(command, reason)
-        except (ChezmoiError, GitError) as e:
+        except (ChezmoiError, GitError, LockHeld) as e:
             return _refused(command, f"pre-flight failed: {mask(str(e))}")
         if command.action == "edit-special":
             result = await self._edit_special(command, pf, runner, env, mask)

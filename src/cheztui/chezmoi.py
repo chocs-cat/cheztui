@@ -12,10 +12,10 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import KW_ONLY, dataclass, field
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import KW_ONLY, dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from cheztui.runner import Completed, Runner, run_subprocess
 
@@ -32,6 +32,8 @@ _LOCK_WAIT = 30.0
 _LOCK_PAUSE = 0.1  # between tries, each of which waits in chezmoi too
 # The reads that take the lock, shared with each other but not with a write.
 _LOCKING_READS = frozenset({"status", "diff", "dump", "source-path", "verify"})
+
+_T = TypeVar("_T")
 
 _VERSION_RE = re.compile(r"version v?(\d+)\.(\d+)\.(\d+)")
 
@@ -61,6 +63,18 @@ class ChezmoiFailed(ChezmoiError):
         """The last non-empty stderr line, which the log line shows (spec §5 Result)."""
         lines = [line for line in self.stderr.splitlines() if line.strip()]
         return lines[-1].strip() if lines else ""
+
+
+class LockHeld(Exception):
+    """A command found the state locked, under `stop_on_lock`: start over (spec §10).
+
+    Not a `ChezmoiError`, so nothing on the way up takes it for a command's failure.
+    `failure` is chezmoi's error, only its line about the lock.
+    """
+
+    def __init__(self, argv: tuple[str, ...], returncode: int) -> None:
+        self.failure = ChezmoiFailed(argv, returncode, f"chezmoi: {_LOCKED.decode()}")
+        super().__init__(str(self.failure))
 
 
 # --- Parsers ---------------------------------------------------------------
@@ -267,6 +281,7 @@ class Chezmoi:
     destination: Path | None = None
     dry_run: bool = False
     lock_wait: float = _LOCK_WAIT  # seconds a read waits for a write to end (spec §10)
+    stop_on_lock: bool = False  # don't wait: raise `LockHeld`, for `afresh`
     _version: tuple[int, int, int] | None = field(default=None, init=False, repr=False)
     _version_checked: bool = field(default=False, init=False, repr=False)
 
@@ -310,16 +325,20 @@ class Chezmoi:
         terminal runner does for an interactive write, and `env` is merged
         over the process environment (spec §10). The argv is the same.
 
-        A read or a dry run that finds the persistent state locked by a chezmoi
-        write, cheztui's own or another program's, is run again until the write
-        ends or `lock_wait` is over. A write never is: it may have got part-way.
+        A read that finds the persistent state locked by a chezmoi write, cheztui's
+        own or another program's, is run again until the write ends or `lock_wait`
+        is over. Nothing else is: a write may have got part-way, and under
+        auto-commit even a dry run commits what is uncommitted by then. A
+        preview waits through `afresh` instead.
         """
         argv = self.argv(*args)
         done = await self._exec(argv, runner, env, stdin)
-        if self._changes_nothing(args):
+        if self.stop_on_lock and _locked(done):
+            raise LockHeld(done.argv, done.returncode)
+        if args[0] in _LOCKING_READS or args[:2] == ("state", "dump"):
             loop = asyncio.get_running_loop()
             deadline = loop.time() + self.lock_wait
-            while done.returncode != 0 and _LOCKED in done.stderr and loop.time() < deadline:
+            while _locked(done) and loop.time() < deadline:
                 await asyncio.sleep(_LOCK_PAUSE)
                 done = await self._exec(argv, runner, env, stdin)
         if check and done.returncode != 0:
@@ -328,14 +347,29 @@ class Chezmoi:
             )
         return done
 
-    def _changes_nothing(self, args: tuple[str, ...]) -> bool:
-        """Whether a command that failed on the lock can safely run again."""
-        return (
-            self.dry_run
-            or "--dry-run" in args
-            or args[0] in _LOCKING_READS
-            or args[:2] == ("state", "dump")
-        )
+    async def afresh(self, attempt: Callable[[Chezmoi], Awaitable[_T]]) -> _T:
+        """What `attempt` returns, with no wait for the lock in the middle of it.
+
+        One that finds the state locked stops there, and once the write has ended it
+        starts over, so nothing it checked is older than the wait: the source tree
+        may have changed meanwhile. After `lock_wait`, chezmoi's error is raised.
+        `attempt` must only read and dry-run. Inside another attempt, the outer
+        one starts over.
+        """
+        if self.stop_on_lock:
+            return await attempt(self)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.lock_wait
+        while True:
+            try:
+                return await attempt(replace(self, stop_on_lock=True))
+            except LockHeld as e:
+                if loop.time() >= deadline:
+                    raise e.failure from None
+            await asyncio.sleep(_LOCK_PAUSE)
+            # A read that never commits, and works with a broken source.
+            left = max(0.0, deadline - loop.time())
+            await replace(self, lock_wait=left).run("source-path", check=False)
 
     async def check_version(self) -> tuple[int, int, int] | None:
         """Check chezmoi is at least `MIN_VERSION`, once per instance (DEC-21).
@@ -474,6 +508,10 @@ class Chezmoi:
 
     async def verify(self, target: Path) -> bool:
         return (await self.run("verify", str(target), check=False)).returncode == 0
+
+
+def _locked(done: Completed) -> bool:
+    return done.returncode != 0 and _LOCKED in done.stderr
 
 
 def go_quote(path: Path) -> str:
