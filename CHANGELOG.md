@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/chocs-cat/cheztui/compare/v0.2.0...v0.2.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **chezmoi:** wait for a running chezmoi write instead of failing on its lock ([#139](https://github.com/chocs-cat/cheztui/issues/139)) ([0f9b88b](https://github.com/chocs-cat/cheztui/commit/0f9b88bdff69c1cd961baec77e2154eabdd21c91))
+
 ## [0.2.0](https://github.com/chocs-cat/cheztui/compare/v0.1.2...v0.2.0) (2026-12-24)
 
 
