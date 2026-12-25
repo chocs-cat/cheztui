@@ -1077,6 +1077,12 @@ src/cheztui/
 - Errors: chezmoi missing, too old, or printing output its parser can't read
   is "chezmoi missing or broken" (CLI exit 3); a chezmoi command that exits
   non-zero is a failure carrying its stderr.
+- chezmoi locks its persistent state: reads share the lock, and a write holds it
+  alone until it ends, its commit, push and scripts included. A read or a dry run
+  that finds it held, by cheztui's own write or another program's, is run again
+  until the write ends, for 30 seconds at most; then chezmoi's error is the
+  failure. A write that fails on the lock is not run again, since it may have got
+  part-way.
 - `git.py` runs git in chezmoi's `workingTree` (from `dump-config`), with
   `GIT_OPTIONAL_LOCKS=0` so its reads never take the index lock from a
   chezmoi write.
