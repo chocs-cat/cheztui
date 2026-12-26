@@ -6,8 +6,8 @@
     "name": "John Foland",
     "email": "john@johnfoland.net"
   },
-  "homepage": "https://github.com/chocs-cat/cheztui",
-  "repository": "https://github.com/chocs-cat/cheztui",
+  "homepage": "https://github.com/johnfoland/cheztui",
+  "repository": "https://github.com/johnfoland/cheztui",
   "license": "MIT",
   "keywords": [
     "chezmoi",

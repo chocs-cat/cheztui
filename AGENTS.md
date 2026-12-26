@@ -20,7 +20,7 @@ milestones' views and commands land one milestone at a time.
 
 - Read `docs/decisions.md`. Those questions are settled: don't reopen one
   unless the user asks. When the user settles a new one, add an entry.
-- Check the roadmap: `gh issue list`, and `gh api repos/chocs-cat/cheztui/milestones`
+- Check the roadmap: `gh issue list`, and `gh api repos/johnfoland/cheztui/milestones`
   for v0.1 to v0.5. Ideas, bugs and follow-ups are tracked there; the work in
   progress is in the relay's local files (see "Relay workflow").
 
@@ -35,7 +35,7 @@ milestones' views and commands land one milestone at a time.
 
 ## Roadmap: GitHub Issues
 
-The roadmap is the issue list on `chocs-cat/cheztui`, grouped into the
+The roadmap is the issue list on `johnfoland/cheztui`, grouped into the
 milestones `v0.1` to `v0.5` from `docs/spec.md` §12. Keep it current:
 
 - **File ideas as issues, don't just mention them.** When you or the user

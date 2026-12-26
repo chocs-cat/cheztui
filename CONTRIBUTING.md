@@ -1,6 +1,6 @@
 # Contributing
 
-Outside pull requests aren't taken yet; [issues](https://github.com/chocs-cat/cheztui/issues)
+Outside pull requests aren't taken yet; [issues](https://github.com/johnfoland/cheztui/issues)
 and bug reports are welcome.
 
 ## Setup
@@ -151,8 +151,8 @@ test fails.
 
 ## Roadmap and decisions
 
-Planned work and ideas are [GitHub issues](https://github.com/chocs-cat/cheztui/issues),
-grouped into [milestones](https://github.com/chocs-cat/cheztui/milestones)
+Planned work and ideas are [GitHub issues](https://github.com/johnfoland/cheztui/issues),
+grouped into [milestones](https://github.com/johnfoland/cheztui/milestones)
 v0.1 to v0.5. Look there before starting something, and open one for anything
 you won't finish now. Settled design questions are in
 [docs/decisions.md](docs/decisions.md). Coding agents also follow
@@ -193,7 +193,7 @@ Releases are automated with [release-please](https://github.com/googleapis/relea
 3. Merging that PR tags `vX.Y.Z` and creates the GitHub release. The
    `publish` job then builds the package and uploads it to PyPI, and the
    `formula` workflow writes the Homebrew formula, pushes it to
-   [chocs-cat/homebrew-tap](https://github.com/chocs-cat/homebrew-tap), and
+   [johnfoland/homebrew-tap](https://github.com/johnfoland/homebrew-tap), and
    installs it from there on macOS to check it.
 
 Don't edit versions or `CHANGELOG.md` by hand. To force a specific version,
@@ -202,16 +202,15 @@ add a `Release-As: 1.0.0` footer to a commit.
 ### One-time setup
 
 - **PyPI trusted publishing:** on pypi.org, add a pending publisher for
-  project `cheztui`: owner `chocs-cat`, repo `cheztui`, workflow
+  project `cheztui`: owner `johnfoland`, repo `cheztui`, workflow
   `release.yml`, environment `pypi`.
 - **GitHub environment:** create an environment named `pypi` in the repo
   settings. Optionally require approval there.
-- **Homebrew tap:** the `TAP_TOKEN` organization secret, a fine-grained
-  personal access token for `chocs-cat/homebrew-tap` only, with **Contents**
-  read/write, shared with the other repos whose releases write to the tap.
-  If the secret is limited to selected repositories, add this one.
+- **Homebrew tap:** the `TAP_TOKEN` repository secret, a fine-grained
+  personal access token for `johnfoland/homebrew-tap` only, with **Contents**
+  read/write.
 - **Release PRs:** release-please needs the `RELEASE_PLEASE_TOKEN` secret to
-  open them. The built-in `GITHUB_TOKEN` can't when the organization forbids
+  open them. The built-in `GITHUB_TOKEN` can't when the repository forbids
   Actions from creating pull requests, and a PR it opens waits for a
   maintainer to approve its CI run ("action required"). The secret is a
   fine-grained personal access token for this repo only, with **Contents**
@@ -224,7 +223,7 @@ add a `Release-As: 1.0.0` footer to a commit.
 ### Homebrew
 
 The formula is `Formula/cheztui.rb` in
-[chocs-cat/homebrew-tap](https://github.com/chocs-cat/homebrew-tap), written by
+[johnfoland/homebrew-tap](https://github.com/johnfoland/homebrew-tap), written by
 `scripts/formula.py`: don't edit it in the tap, change the script's template.
 It builds from the PyPI sdist, depends on `chezmoi`, and has a `resource` for
 each runtime dependency at the version the release's `uv.lock` pins. It also

@@ -149,7 +149,7 @@ commit. Agents call it once per file. Its ops spec stays compatible with the
 
 ## DEC-12: The Homebrew formula depends on chezmoi (2026-10)
 
-`chocs-cat/tap/cheztui` declares `depends_on "chezmoi"`. cheztui does nothing
+`johnfoland/tap/cheztui` declares `depends_on "chezmoi"`. cheztui does nothing
 without the chezmoi binary.
 
 It also declares `depends_on "rust" => :build`. Homebrew builds every

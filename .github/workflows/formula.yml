@@ -1,11 +1,10 @@
 name: Formula
 
 # Write the Homebrew formula for a version on PyPI, push it to
-# chocs-cat/homebrew-tap, then install it from the tap on macOS and test it.
+# johnfoland/homebrew-tap, then install it from the tap on macOS and test it.
 # The release workflow calls this after publishing; run it by hand to redo a
-# version's formula. Pushing needs the TAP_TOKEN secret (an organization
-# secret): a fine-grained token with Contents read/write on
-# chocs-cat/homebrew-tap alone.
+# version's formula. Pushing needs the TAP_TOKEN repository secret: a
+# fine-grained token with Contents read/write on johnfoland/homebrew-tap alone.
 
 on:
   workflow_call:
@@ -44,7 +43,7 @@ jobs:
           VERSION: ${{ inputs.version }}
       - uses: actions/checkout@v7
         with:
-          repository: chocs-cat/homebrew-tap
+          repository: johnfoland/homebrew-tap
           token: ${{ secrets.TAP_TOKEN }}
           path: tap
       - name: Push it to the tap
@@ -79,10 +78,10 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          brew tap chocs-cat/tap
+          brew tap johnfoland/tap
           # Homebrew won't load a formula from a tap it hasn't been told to trust.
-          brew trust --tap chocs-cat/tap
-          brew audit --strict chocs-cat/tap/cheztui
-          brew install chocs-cat/tap/cheztui
+          brew trust --tap johnfoland/tap
+          brew audit --strict johnfoland/tap/cheztui
+          brew install johnfoland/tap/cheztui
           test "$(cheztui --version)" = "cheztui $VERSION"
-          brew test chocs-cat/tap/cheztui
+          brew test johnfoland/tap/cheztui
