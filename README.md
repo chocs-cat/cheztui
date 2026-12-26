@@ -77,6 +77,17 @@ flags go before the command and are passed to every chezmoi call:
 config error, `3` chezmoi missing, too old (cheztui needs 2.60 or later) or
 failing, or, for `edit` and `add`, git failing in chezmoi's source repo.
 
+Ctrl-C while `edit` or `add` writes doesn't stop the write: cheztui says it is
+waiting, and prints the result. A second Ctrl-C stops it, for a chezmoi that is
+stuck, and cheztui says what may be half done. Ctrl-C before the write ends the
+command with nothing written (exit `130`).
+
+The write can't ask you for a passphrase or a password in the terminal. If
+chezmoi's commits are signed, or its pushes need a login, unlock the key in its
+agent (`gpg-agent`, `ssh-agent`) or use a credential helper first. Otherwise the
+commit or the push fails at once, and the error says what was left uncommitted
+or not pushed.
+
 `unmanaged` looks under `adopt.roots` in `~/.config/cheztui/config.toml`
 (`~/.config`, `~/.local/bin` and `~/.ssh` by default; one that doesn't exist is
 skipped). A directory with nothing managed in it is one line, and ignored files

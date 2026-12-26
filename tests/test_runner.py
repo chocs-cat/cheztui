@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from cheztui.runner import run, run_subprocess
+from cheztui.runner import Guard, run, run_subprocess
 
 
 async def test_returns_exit_code_and_output():
@@ -69,7 +69,7 @@ async def test_cancelling_kills_the_child(tmp_path):
 # Reads started beside one that fails, which are still starting when it does.
 _FAILING = """
 import asyncio, sys
-from cheztui.runner import run, run_subprocess
+from cheztui.runner import Guard, run, run_subprocess
 
 async def fail(turns):
     for _ in range(turns):
@@ -159,3 +159,26 @@ async def test_a_helper_can_go_on_writing(helper, tmp_path):
     async with asyncio.timeout(30):
         while not wrote.exists():
             await asyncio.sleep(0.01)
+
+
+# --- A guarded process (DEC-55) -------------------------------------------------
+
+
+async def test_a_stop_ends_what_ignores_being_asked_to(tmp_path, monkeypatch):
+    monkeypatch.setattr("cheztui.runner._TERM_WAIT", 0.1)
+    pidfile = tmp_path / "pid"
+    stubborn = f"trap '' TERM; echo $$ > '{pidfile}'; while :; do sleep 0.05; done"
+    guard = Guard(lambda guard: None)
+    with guard.protecting():
+        task = asyncio.create_task(
+            run_subprocess(["sh", "-c", 'sh -c "$1" & wait', "sh", stubborn])
+        )
+        async with asyncio.timeout(30):
+            while not (pidfile.exists() and pidfile.read_text().strip()):
+                await asyncio.sleep(0.01)
+        guard.stop()
+        done = await task
+        assert done.returncode == -signal.SIGKILL
+        async with asyncio.timeout(30):
+            while _alive(int(pidfile.read_text())):
+                await asyncio.sleep(0.01)

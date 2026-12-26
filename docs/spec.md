@@ -160,10 +160,37 @@ state reset, external refresh, edit, update) goes through one path (DEC-8):
 merge tool, so they skip steps 2 and 3 (DEC-4).
 
 A read in progress can be cancelled; a write can't, since chezmoi may have
-committed part-way. Quitting the TUI while a write runs waits for it: the log
+committed part-way. The one way out is a second Ctrl-C in `cheztui edit` and
+`add` (*Ctrl-C and the terminal* below). Quitting the TUI while a write runs waits for it: the log
 line says so until the write ends, then cheztui quits and prints the write's
 result, with any masked diagnostic, to the terminal (stderr). Global
 `--dry-run` (`-n`) passes `-n` to every chezmoi call.
+
+**Ctrl-C and the terminal** (`cheztui edit` and `add`, DEC-55). A terminal
+sends Ctrl-C to every process of a command, so chezmoi, its git and their hooks
+would get it too, and stop half done. From the first check of a confirmed write
+until its result is verified, cheztui therefore runs its processes without the
+terminal, in a session of their own:
+
+- The first Ctrl-C stops nothing. cheztui says on stderr that it is waiting for
+  the write and that a second one stops it, then reports the result and exits
+  as usual.
+- The second is the way out of a stuck chezmoi. It ends chezmoi and what it
+  started, and the error says whether chezmoi had committed and pushed, which
+  files are uncommitted, and that the target may not match its source. Before
+  the command it is a refusal, since nothing was written; during the
+  verification the error says the write had finished.
+- Nothing in the write can ask for a passphrase or a password in the terminal.
+  A commit that must be signed with a locked key, or a push that must log in,
+  fails at once instead of waiting, and so does decrypting a file with a key
+  that is still locked. For signing and pushing, the error says that git
+  couldn't sign or log in, that the key or password has to be in an agent or a
+  credential helper first, and what is committed. `GPG_TTY` is set to a path
+  that can't be opened, because gpg's prompt would otherwise open the terminal
+  it names. A prompt in a window of its own still works, and cheztui waits for
+  it.
+- Ctrl-C before the write, while it is being prepared, ends the command with
+  nothing written (exit 130).
 
 **Preparation and execution** (`ops.py`, DEC-27). A prepared plan is data,
 not authorization to bypass pre-flight later.
@@ -744,7 +771,8 @@ What a new machine would get.
 `--json` (result on stdout, progress on stderr). Exit codes: `0` ok,
 `1` some target failed / refused, `2` usage or config error, `3` chezmoi
 missing or broken, or a chezmoi read failed (DEC-25), or, for `edit` and
-`add`, a git read in the pre-flight failed (DEC-41).
+`add`, a git read in the pre-flight failed (DEC-41). Ctrl-C before `edit` or
+`add` writes anything exits `130`, with nothing on stdout (§5, DEC-55).
 
 With no arguments on a terminal, cheztui loads its config first; a config
 error, or a `ui.theme` Textual doesn't know (`<path>: ui.theme '<name>' is
@@ -938,10 +966,11 @@ or `null` (DEC-19); `verified` is `null` on a dry run or a skip. A refusal
 exits 1 with `{"error": "…", "stray": [path, …]}` on stdout, `stray` only
 for a dirty tree.
 
-**Failures after the write starts.** When the chezmoi command fails, or runs
-but the target doesn't verify, the exit is 1: `--json` prints the success
+**Failures after the write starts.** When the chezmoi command fails, is stopped
+by a second Ctrl-C (§5), or runs but the target doesn't verify, the exit is 1: `--json` prints the success
 shape plus `"error"`, and human output prints chezmoi's masked stderr and the
-error. Exit codes otherwise follow §7.
+error. When a failed command leaves a commit, or an uncommitted change with
+auto-commit on, the error says so. Exit codes otherwise follow §7.
 
 ### New files
 
@@ -1075,7 +1104,8 @@ src/cheztui/
   merged over the process environment. The default one is done once the child
   has exited, with the output written by then; it doesn't wait for a helper the
   child leaves running (#126). It kills the child when the awaiting task is
-  cancelled (DEC-6); writes are protected from that (§5).
+  cancelled (DEC-6); writes are protected from that (§5). Under a `runner.Guard`,
+  which the CLI gives `WriteOps`, the child gets a session of its own (DEC-55).
   Front ends start their event loop with `runner.run`, which kills and waits for
   the processes still running when the command or the TUI ends (#93).
 - Interactive writes can take a front-end-supplied runner for terminal I/O;

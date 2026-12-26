@@ -13,12 +13,14 @@ Global flags go before the command: -n/--dry-run, --chezmoi-config PATH,
 
 Exit codes: 0 ok, 1 some target failed or was refused (for verify: not
 verified), 2 usage/config error, 3 chezmoi missing or broken, or a chezmoi
-read failed (DEC-25), or a git read in edit's or add's pre-flight (DEC-41).
+read failed (DEC-25), or a git read in edit's or add's pre-flight (DEC-41),
+130 Ctrl-C before edit or add wrote anything (DEC-55).
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import sys
 from collections.abc import Callable, Sequence
@@ -28,9 +30,10 @@ from cheztui import __version__, config, ops
 from cheztui.chezmoi import Chezmoi, ChezmoiError
 from cheztui.edit import SpecError, parse_spec
 from cheztui.git import GitError
-from cheztui.runner import run
+from cheztui.runner import Guard, run
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_CHEZMOI = 0, 1, 2, 3
+EXIT_INTERRUPTED = 130  # as a shell reports a command that Ctrl-C ended
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -307,6 +310,19 @@ def _script_output(result: ops.ScriptResult | ops.Refusal, as_json: bool, action
     return EXIT_FAILED if result.error is not None or result.verified is False else EXIT_OK
 
 
+def _interrupts() -> Callable[[Guard], None]:
+    """What Ctrl-C does while a write runs: the first only says so (spec §5, DEC-55)."""
+    presses = itertools.count(1)
+
+    def pressed(guard: Guard) -> None:
+        if next(presses) == 1:
+            _error("waiting for the write to finish; Ctrl-C again stops it part-way")
+        else:
+            guard.stop()
+
+    return pressed
+
+
 async def _write(args: argparse.Namespace) -> int:
     # Read and parse the spec before config, version checks or any chezmoi call (§8).
     spec = None
@@ -331,7 +347,7 @@ async def _write(args: argparse.Namespace) -> int:
     )
     try:
         await chezmoi.check_version()
-        writes = ops.WriteOps(chezmoi, settings)
+        writes = ops.WriteOps(chezmoi, settings, guard=Guard(_interrupts()))
         if args.command == "edit":
             assert spec is not None
             result = await writes.edit(
@@ -365,7 +381,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command in ("edit", "add"):
-        return run(_write(args))
+        try:
+            return run(_write(args))
+        except KeyboardInterrupt:  # before the write: `Guard` has Ctrl-C from there
+            return EXIT_INTERRUPTED
     if args.command is not None:
         return run(_read(args))
     if not _on_terminal():
@@ -400,5 +419,5 @@ def _tui(args: argparse.Namespace) -> int:
     try:
         run(CheztuiApp(settings, chezmoi).run_async())
     except KeyboardInterrupt:
-        return 130
+        return EXIT_INTERRUPTED
     return EXIT_OK

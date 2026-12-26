@@ -181,6 +181,7 @@ content: it puts their secrets into this transcript.
 | 1 | refused, or the write failed or didn't verify |
 | 2 | usage or config error |
 | 3 | chezmoi is missing, older than 2.60, or failing, or git failed in the source repo: nothing was written, so stop and tell the user |
+| 130 | interrupted before anything was written |
 
 `edit --json` gives `{target, source, template, encrypted, skipped, diff,
 commit, pushed, verified}`; `add --json` the same without `skipped`, and
@@ -193,7 +194,15 @@ commit, pushed, verified}`; `add --json` the same without `skipped`, and
 - `verified` is `true` when the target matches its source after the write,
   and `null` on a dry run or a skip.
 - When the write runs but fails or doesn't verify, the same shape adds
-  `"error"`, exit 1. Report it to the user as it stands.
+  `"error"`, exit 1. Report it to the user as it stands. It says so when a
+  change is left uncommitted or a commit not pushed; leave that for the user.
+- `git couldn't sign the commit; …` or `git couldn't log in to push; …`: nothing
+  can ask for a passphrase or a password during the write. Tell the user to
+  unlock the key in its agent, or set up a credential helper. Never turn signing
+  off or ask for the passphrase yourself.
+- Interrupting the command (SIGINT) while it writes doesn't stop it: it says it
+  is waiting. A second one stops the write part-way; don't send it unless the
+  user says to.
 
 A refusal is `{"error": "…"}`, plus `"stray": [path, …]` for a dirty tree.
 Exit 2 and 3 print their message on stderr and nothing on stdout.

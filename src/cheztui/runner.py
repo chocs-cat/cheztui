@@ -9,11 +9,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from collections.abc import Coroutine, Generator, Mapping, Sequence
+import signal
+from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, TypeVar
+from typing import Any, Final, Protocol, TypeVar
 
 _T = TypeVar("_T")
 
@@ -71,6 +72,133 @@ class _Calls:
 _calls: ContextVar[_Calls | None] = ContextVar("_calls", default=None)
 
 
+class Stopped(Exception):
+    """`Guard.stop` ended the work."""
+
+
+@dataclass
+class _Guarded:
+    """One process run under a `Guard`, which leads a process group of its own."""
+
+    proc: asyncio.subprocess.Process | None = None
+    stopped: bool = False
+
+    def stop(self) -> None:
+        """Kill the process, then end what it started: git, a hook, a script.
+
+        The process goes first, so it can't act on a child's end. The others get
+        SIGTERM, on which git removes its lock files.
+        """
+        self.stopped = True
+        if self.proc is not None and self.proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self.proc.kill()
+            _signal_group(self.proc.pid, signal.SIGTERM)
+
+    async def ended(self) -> None:
+        """Wait for what `stop` ended, killing what is left after `_TERM_WAIT`."""
+        assert self.proc is not None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _TERM_WAIT
+        while _signal_group(self.proc.pid, 0):
+            if loop.time() >= deadline:
+                _signal_group(self.proc.pid, signal.SIGKILL)
+                return
+            await asyncio.sleep(0.02)
+
+
+_TERM_WAIT = 2.0
+
+
+def _signal_group(group: int, signum: int) -> bool:
+    """Send `signum` (0 only looks) to a process group; whether any of it was there."""
+    try:
+        os.killpg(group, signum)
+    except (ProcessLookupError, PermissionError):  # macOS: only ended ones are left
+        return False
+    return True
+
+
+class Guard:
+    """Ctrl-C during a write, for a command line (spec §5, DEC-55).
+
+    A terminal sends Ctrl-C to every process of the command, chezmoi, its git and
+    their hooks included. So the processes started while `protecting` get a session
+    of their own, without the terminal: `on_interrupt` is called instead, and `stop`
+    ends them. Nothing in them can ask for a passphrase on the terminal: it fails.
+    """
+
+    # gpg's passphrase prompt opens the terminal this names, from outside the
+    # session, and would wait there. One that can't be opened makes it fail.
+    ENV: Final = {"GPG_TTY": "/dev/null/no-terminal"}
+
+    def __init__(self, on_interrupt: Callable[[Guard], None]) -> None:
+        self.stopped = False
+        self._on_interrupt = on_interrupt
+        self._calls: list[_Guarded] = []
+        self._work: asyncio.Future[Any] | None = None
+
+    @contextlib.contextmanager
+    def protecting(self) -> Generator[None]:
+        with self._handling_interrupts():
+            token = _guard.set(self)
+            try:
+                yield
+            finally:
+                _guard.reset(token)
+
+    @contextlib.contextmanager
+    def _handling_interrupts(self) -> Generator[None]:
+        previous = signal.getsignal(signal.SIGINT)
+        if not callable(previous):  # ignored, as in a script's background job
+            yield
+            return
+        loop = asyncio.get_running_loop()
+        loop.add_signal_handler(signal.SIGINT, self._on_interrupt, self)
+        try:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError  # a Ctrl-C just before: nothing has started
+            yield
+        finally:
+            loop.remove_signal_handler(signal.SIGINT)
+            signal.signal(signal.SIGINT, previous)
+
+    @contextlib.contextmanager
+    def one(self) -> Generator[_Guarded]:
+        call = _Guarded()
+        self._calls.append(call)
+        try:
+            yield call
+        finally:
+            self._calls.remove(call)
+
+    def stop(self) -> None:
+        """End the processes under way, and `stoppable` work."""
+        self.stopped = True
+        for call in self._calls:
+            call.stop()
+        if self._work is not None:
+            self._work.cancel()
+
+    async def stoppable(self, work: Coroutine[Any, Any, _T]) -> _T:
+        """`work`, or `Stopped` once `stop` was called."""
+        self._work = asyncio.ensure_future(work)
+        if self.stopped:
+            self._work.cancel()
+        try:
+            return await self._work
+        except asyncio.CancelledError:
+            if self.stopped:
+                raise Stopped from None
+            raise
+        finally:
+            self._work = None
+
+
+_guard: ContextVar[Guard | None] = ContextVar("_guard", default=None)
+
+
 def run(main: Coroutine[Any, Any, _T]) -> _T:
     """`asyncio.run`, ending the processes `main` leaves behind before the loop closes.
 
@@ -103,10 +231,18 @@ async def run_subprocess(
     then: a helper the process leaves running isn't waited for (#126).
     A missing binary raises `FileNotFoundError` for the caller to map.
     Cancelling the awaiting task kills the child and waits for it (DEC-6).
+    Under a `Guard`, the child has no terminal, and so no Ctrl-C.
     """
-    calls = _calls.get()
-    with calls.one() if calls is not None else contextlib.nullcontext():
-        return await _run_subprocess(argv, cwd, env, stdin)
+    calls, guard = _calls.get(), _guard.get()
+    with (
+        calls.one() if calls is not None else contextlib.nullcontext(),
+        guard.one() if guard is not None else contextlib.nullcontext() as guarded,
+    ):
+        try:
+            return await _run_subprocess(argv, cwd, env, stdin, guarded)
+        finally:
+            if guarded is not None and guarded.stopped and guarded.proc is not None:
+                await guarded.ended()
 
 
 class _Output:
@@ -166,7 +302,10 @@ async def _run_subprocess(
     cwd: Path | None,
     env: Mapping[str, str] | None,
     stdin: bytes | None,
+    guarded: _Guarded | None,
 ) -> Completed:
+    if guarded is not None:
+        env = {**(env or {}), **Guard.ENV}
     with contextlib.ExitStack() as undo:
         out = _Output()
         undo.callback(out.close)
@@ -181,11 +320,16 @@ async def _run_subprocess(
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=out.write_fd,
             stderr=err.write_fd,
+            start_new_session=guarded is not None,
         )
         undo.pop_all()
     # The child has its own copies; with these open, the pipes would never end.
     os.close(out.write_fd)
     os.close(err.write_fd)
+    if guarded is not None:
+        guarded.proc = proc
+        if guarded.stopped:  # while it was starting
+            guarded.stop()
     try:
         await proc.communicate(stdin)  # feeds stdin, then waits for the exit
     except asyncio.CancelledError:
