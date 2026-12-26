@@ -2,13 +2,15 @@
 
 Tests never touch the real source dir or home: `scratch` builds a HOME, a
 source repo with no remote, and a chezmoi config that never enables
-autoPush, all under `tmp_path`, and points the environment at them.
+autoPush, all under `tmp_path`, and points the environment at them. `isolation`
+refuses a chezmoi or git that a test starts without them.
 """
 
 from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +18,7 @@ import pytest
 
 from cheztui import watch
 from cheztui.chezmoi import Chezmoi
+from tests.isolation import Isolation
 from tests.watching import Watchers
 
 requires_chezmoi = pytest.mark.skipif(
@@ -79,6 +82,22 @@ class Scratch:
     def commit_all(self, message: str) -> None:
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
+
+
+@pytest.fixture(scope="session")
+def _isolation(tmp_path_factory: pytest.TempPathFactory) -> Generator[Isolation]:
+    isolation = Isolation(tmp_path_factory.getbasetemp())
+    isolation.install()
+    yield isolation
+    isolation.end()
+
+
+@pytest.fixture(autouse=True)
+def isolation(_isolation: Isolation) -> Generator[Isolation]:
+    """Fails a test that starts chezmoi or git with the real HOME or git settings,
+    even when the code under test caught the refusal."""
+    yield _isolation
+    _isolation.verify()
 
 
 @pytest.fixture

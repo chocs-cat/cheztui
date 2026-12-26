@@ -104,6 +104,9 @@ can rewrite their home directory and publish the result. So:
   `scratch` fixture in `tests/conftest.py` does all of this: use it (its
   `chezmoi()` and `run()` pass the three flags, and `requires_chezmoi`
   skips without the binary) rather than building a setup by hand.
+  `tests/isolation.py` refuses a chezmoi, git or Python started without the
+  scratch environment, but not one inside a shell command. Never loosen it to
+  make a test pass.
 - Never run a writing chezmoi command (`apply`, `add`, `re-add`, `edit`,
   `forget`, `destroy`, `chattr`, `state delete`, `update`, `git push`)
   without all three flags pointing at scratch paths.

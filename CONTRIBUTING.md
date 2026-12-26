@@ -145,7 +145,11 @@ finish before `run_worker` returns, which `run_test()` never shows.
 
 Tests never touch your real chezmoi source or home directory: they build
 scratch ones and pass them to chezmoi with `--source`, `--destination` and
-`--config` (see AGENTS.md, "Live chezmoi: rules"). The tests that run
+`--config` (see AGENTS.md, "Live chezmoi: rules"). `tests/isolation.py`
+refuses a chezmoi, git or Python that a test starts with your own `HOME` or git
+settings, and fails the test. `monkeypatch.undo()` is the usual cause, since it
+undoes the `scratch` fixture's environment too: drop a patch early with
+`pytest.MonkeyPatch.context()` instead. The tests that run
 chezmoi need chezmoi 2.60 or later on `PATH` and skip without it; CI runs
 them against 2.60.0, the oldest supported. The parsers' recorded output is in
 `tests/fixtures/chezmoi/`, whose README says how to record it again.

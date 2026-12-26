@@ -1144,6 +1144,10 @@ src/cheztui/
   no remote (a test of push state sets a local branch as the upstream). The
   chezmoi config sits in its own scratch dir, never the scratch home or a dir
   containing it: chezmoi refuses to add anything under its config file's dir.
+  The suite enforces this: an audit hook checks the environment of each chezmoi,
+  git and Python (which runs cheztui) that a test starts, and refuses the start,
+  failing the test, when `HOME`, an `XDG_*` dir or git's config isn't a scratch
+  one. It doesn't look inside a shell command.
 - **Recorded fixtures** (`tests/fixtures/chezmoi/`) come from real chezmoi
   in a scratch setup, with no machine path committed; a README there names the
   chezmoi version and the commands.

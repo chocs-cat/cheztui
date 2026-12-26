@@ -212,7 +212,8 @@ def test_diff_matches_git(tmp_path):
     assert "No newline" not in diff
     (tmp_path / "a").write_bytes(old.encode())
     (tmp_path / "b").write_bytes(new.encode())
-    env = {**os.environ, "HOME": str(tmp_path), "GIT_CONFIG_GLOBAL": os.devnull}
+    env = {**os.environ, "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path)}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     done = subprocess.run(
         ["git", "diff", "--no-index", "--no-color", "a", "b"],
