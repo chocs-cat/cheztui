@@ -226,11 +226,13 @@ not authorization to bypass pre-flight later.
   command. Add, re-add, edit with apply, forget and destroy start with such a
   check (`source-path`), because chezmoi changes the source, and for destroy
   the destination, before it takes the lock: refused there, it leaves the
-  change half done and uncommitted. The check comes before the pre-flight and
-  every other check, since chezmoi waits up to a second for the lock and what
-  was checked before a wait may have changed in it. A write that starts
-  between the check and the command, or while the editor is open, can still
-  leave a change half done.
+  change half done and uncommitted. Setting `exact` on a directory that holds a
+  pipe, a socket or a device starts with it too, because chezmoi is asked about
+  those with an `add --dry-run`, which commits whatever is uncommitted once it
+  has the lock. The check comes before the pre-flight and every other check,
+  since chezmoi waits up to a second for the lock and what was checked before a
+  wait may have changed in it. A write that starts between the check and the
+  command, or while the editor is open, can still leave a change half done.
 - `HEAD` is read immediately before and after each command, even a failed
   one. A commit is reported only when the SHA changed (an unborn `HEAD`
   becoming a commit included).
@@ -905,7 +907,10 @@ It runs as one procedure, refusing at the first step that fails:
    (and in `--json`), since the applied result differs from the edit.
 3. **Drift?** If `chezmoi status <target>` is non-empty, refuse (exit 1):
    applying would clobber the target. `--allow-drift` overrides, and passes
-   `--force` so the apply overwrites the target's change.
+   `--force` so the apply overwrites the target's change. Without it, the
+   status is read again before the command (step 7), between the check for
+   chezmoi's lock and the pre-flight (§5): a target changed since is refused
+   the same way, with nothing written.
 4. **Pre-flight.** The write path's pre-flight (§5); a dirty tree that blocks
    is a refusal listing the stray files. A pre-flight that can't read git
    (git missing, or no repository) exits 3 like a failed chezmoi read
