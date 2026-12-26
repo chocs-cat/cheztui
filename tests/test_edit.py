@@ -13,6 +13,7 @@ from cheztui.config import SecretsConfig
 from cheztui.edit import (
     SpecError,
     apply_spec,
+    empty_copy,
     parse_spec,
     sha256,
     spec_from_json,
@@ -239,6 +240,27 @@ def test_editor_writes_same_inode(tmp_path, monkeypatch):
     assert main(["_editor", str(path)]) == 0
     assert path.read_bytes() == b"b\r\n"
     assert path.stat().st_ino == inode
+
+
+@pytest.mark.parametrize("now", ["the copy", "another file", "a symlink", "the source"])
+def test_only_the_recorded_copy_is_emptied(tmp_path, monkeypatch, now):
+    copy, source, record = tmp_path / "copy", tmp_path / "source", tmp_path / "opened"
+    copy.write_text("a")
+    source.write_text("encrypted")
+    payload = tmp_path / "spec"
+    ops = [{"op": "replace", "old": "a", "new": "b"}]
+    payload.write_text(json.dumps({"spec": ops, "sha256": sha256("b"), "opened": str(record)}))
+    monkeypatch.setenv("CHEZTUI_EDIT_SPEC", str(payload))
+    assert main(["_editor", str(copy)]) == 0
+    if now == "another file":
+        (tmp_path / "other").write_text("b")
+        (tmp_path / "other").replace(copy)
+    elif now == "a symlink":
+        copy.rename(tmp_path / "moved")
+        copy.symlink_to(tmp_path / "moved")
+    empty_copy(record, copy if now == "the source" else source)
+    assert copy.read_text() == ("" if now == "the copy" else "b")
+    assert source.read_text() == "encrypted"
 
 
 @pytest.mark.parametrize(

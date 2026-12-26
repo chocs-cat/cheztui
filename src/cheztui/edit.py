@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import json
@@ -157,6 +158,29 @@ def unified_diff(old: str, new: str, name: str) -> str:
     )
 
 
+def _record(path: Path, record: Path) -> None:
+    """Say which file chezmoi handed over, for `empty_copy`."""
+    info = path.stat()
+    record.write_text(json.dumps([str(path.absolute()), info.st_dev, info.st_ino]), "utf-8")
+
+
+def empty_copy(record: Path, source: Path) -> None:
+    """Empty the decrypted copy that `_editor` recorded, if a killed chezmoi left it.
+
+    Only that very file, and never the source. It is emptied and not deleted, since
+    chezmoi made it and its directory (spec §5 *Ctrl-C and the terminal*).
+    """
+    try:
+        path, *recorded = json.loads(record.read_text("utf-8"))
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    except (OSError, ValueError):
+        return  # no editor ran, or chezmoi removed the copy
+    with contextlib.suppress(OSError), os.fdopen(fd, "wb") as f:
+        info = os.fstat(fd)
+        if [info.st_dev, info.st_ino] == recorded and not os.path.samestat(info, source.stat()):
+            f.truncate(0)
+
+
 def editor_main(argv: list[str]) -> int:
     try:
         if not argv:
@@ -177,6 +201,8 @@ def editor_main(argv: list[str]) -> int:
             raise SpecError("CHEZTUI_EDIT_SPEC needs 'spec' and 'sha256'")
         spec = spec_from_json(payload.get("spec"))
         path = Path(argv[0])
+        if opened := payload.get("opened"):
+            _record(path, Path(opened))
         try:
             original = path.read_bytes().decode("utf-8")
         except UnicodeError:
