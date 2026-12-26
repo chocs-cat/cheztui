@@ -131,6 +131,7 @@ class ChezmoiConfig:
     auto_push: bool
     edit_command: str = ""
     edit_args: tuple[str, ...] = ()
+    temp_dir: Path | None = None  # where `chezmoi edit` puts its decrypted copies
 
 
 def parse_status(text: str) -> list[StatusRow]:
@@ -255,6 +256,7 @@ def parse_dump_config(text: str) -> ChezmoiConfig:
     auto_push = git.flag("autopush")
     edit = _Fields(f.data.get("edit", {}), command, "edit")
     edit_args = edit.data.get("args") or []
+    temp_dir = f.opt_text("tempDir")
     if not isinstance(edit_args, list):
         raise ChezmoiUnavailable(f"chezmoi {command}: edit: 'args' isn't a list")
     return ChezmoiConfig(
@@ -265,6 +267,7 @@ def parse_dump_config(text: str) -> ChezmoiConfig:
         auto_push=auto_push,
         edit_command=edit.opt_text("command") or "",
         edit_args=tuple(map(str, edit_args)),
+        temp_dir=Path(temp_dir) if temp_dir else None,
     )
 
 

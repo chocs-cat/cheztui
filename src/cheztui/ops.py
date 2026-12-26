@@ -52,7 +52,15 @@ from cheztui.chezmoi import (
     StatusRow,
 )
 from cheztui.config import AdoptConfig, Config, SecretsConfig
-from cheztui.edit import Spec, SpecError, apply_spec, sha256, split_lines, unified_diff
+from cheztui.edit import (
+    Spec,
+    SpecError,
+    apply_spec,
+    empty_copy,
+    sha256,
+    split_lines,
+    unified_diff,
+)
 from cheztui.git import Commit, Git, GitError, GitFailed
 from cheztui.runner import Completed, Guard, Runner, Stopped, run_subprocess
 from cheztui.secrets import MASK, Masker, calls_secret_function
@@ -1058,6 +1066,7 @@ class Preflight:
     edit_command: str = ""
     edit_args: tuple[str, ...] = ()
     auto_push: bool = False
+    temp_dir: Path | None = None
 
     @property
     def blocked(self) -> bool:
@@ -1401,6 +1410,24 @@ def _source_left(result: CommandResult) -> str:
     return "the source tree has no uncommitted changes"
 
 
+def _decrypted_copies(pf: Preflight) -> set[Path]:
+    """chezmoi's temporary directories that hold decrypted contents now. They are in
+    its `tempDir`, or for gpg always in `$TMPDIR`."""
+    found = set()
+    ours = Path(os.environ.get("TMPDIR") or "/tmp")
+    for parent in {ours, pf.temp_dir or ours}:
+        for own in parent.glob("chezmoi-encrypt*"):
+            for folder, _, names in os.walk(own):
+                for name in names:
+                    with contextlib.suppress(OSError):
+                        if (
+                            not name.startswith("ciphertext")
+                            and (Path(folder) / name).stat().st_size
+                        ):
+                            found.add(own)
+    return found
+
+
 def half_done(result: CommandResult) -> str:
     """What a write stopped by a second Ctrl-C may have left half done (DEC-55)."""
     name = targets_text(result.command.targets)
@@ -1660,6 +1687,7 @@ class WriteOps:
             edit_command=config.edit_command,
             edit_args=config.edit_args,
             auto_push=config.auto_push,
+            temp_dir=config.temp_dir,
         )
 
     # --- Scripted edit (spec §8; DEC-11, DEC-18, DEC-31) -------------------
@@ -1678,16 +1706,20 @@ class WriteOps:
         if not isinstance(planned, _Edit):
             return planned
         with self._guarded():
-            return await self._write_edit(target, spec, planned, allow_drift)
+            write = self._write_edit(target, spec, planned, allow_drift)
+            return await self._naming_copies(planned.preflight, write)
 
     async def _write_edit(
         self, target: Path, spec: Spec, planned: _Edit, allow_drift: bool
     ) -> ScriptResult | Refusal:
         # execute takes the same lock and rechecks pre-flight (DEC-27).
-        fd, temp_name = tempfile.mkstemp(prefix="cheztui-edit-", suffix=".json")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump({"spec": spec.raw, "sha256": planned.expected}, f)
+        with tempfile.TemporaryDirectory(prefix="cheztui-edit-", ignore_cleanup_errors=True) as own:
+            handover, opened = Path(own) / "spec.json", Path(own) / "opened.json"
+            payload: dict[str, Any] = {"spec": spec.raw, "sha256": planned.expected}
+            if planned.result.encrypted:
+                payload["opened"] = str(opened)
+            handover.touch(0o600)
+            handover.write_text(json.dumps(payload), encoding="utf-8")
             # -P keeps the working directory off sys.path (§8 step 7, DEC-18).
             editor = shlex.join([sys.executable, "-P", "-m", "cheztui", "_editor"])
             args = (
@@ -1703,12 +1735,12 @@ class WriteOps:
                 (target,),
                 (*prefix, *args),
                 False,
-                (("EDITOR", editor), ("VISUAL", editor), ("CHEZTUI_EDIT_SPEC", temp_name)),
+                (("EDITOR", editor), ("VISUAL", editor), ("CHEZTUI_EDIT_SPEC", str(handover))),
             )
             plan = WritePlan(planned.preflight, (planned.entry,), (command,), prefix=prefix)
             outcome = await self.execute(plan, confirmed=True)
-        finally:
-            Path(temp_name).unlink(missing_ok=True)
+            if planned.result.encrypted:
+                empty_copy(opened, planned.source)
         result_or_refusal = self._script_result(
             planned.result, outcome, auto_commit=planned.preflight.auto_commit
         )
@@ -1840,6 +1872,25 @@ class WriteOps:
         """Whether a second Ctrl-C stopped the write (DEC-55)."""
         return self._guard is not None and self._guard.stopped
 
+    async def _naming_copies(
+        self, pf: Preflight, write: Coroutine[Any, Any, ScriptResult | Refusal]
+    ) -> ScriptResult | Refusal:
+        """`write`, its error naming the decrypted copies that a stop left behind.
+
+        Those `empty_copy` can't reach: chezmoi was killed before the editor ran, or
+        while gpg worked on a copy of its own.
+        """
+        before = _decrypted_copies(pf)
+        result = await write
+        if isinstance(result, Refusal) or result.error is None or not self._stopped:
+            return result
+        left = sorted(_decrypted_copies(pf) - before)
+        if not left:
+            return result
+        names = some([str(path) for path in left])
+        note = f"decrypted contents may be left in {names}; delete what is there"
+        return replace(result, error=f"{result.error}; {note}")
+
     async def _checked_after(
         self, result: ScriptResult, check: Coroutine[Any, Any, ScriptResult]
     ) -> ScriptResult:
@@ -1906,13 +1957,16 @@ class WriteOps:
             return planned
         result, plan = planned
         with self._guarded():
-            outcome = await self.execute(plan, confirmed=True)
-            result_or_refusal = self._script_result(
-                result, outcome, auto_commit=plan.preflight.auto_commit
-            )
-            if isinstance(result_or_refusal, Refusal) or result_or_refusal.error is not None:
-                return result_or_refusal
-            return await self._checked_after(result_or_refusal, self._verify_add(result_or_refusal))
+            return await self._naming_copies(plan.preflight, self._write_add(result, plan))
+
+    async def _write_add(self, result: ScriptResult, plan: WritePlan) -> ScriptResult | Refusal:
+        outcome = await self.execute(plan, confirmed=True)
+        result_or_refusal = self._script_result(
+            result, outcome, auto_commit=plan.preflight.auto_commit
+        )
+        if isinstance(result_or_refusal, Refusal) or result_or_refusal.error is not None:
+            return result_or_refusal
+        return await self._checked_after(result_or_refusal, self._verify_add(result_or_refusal))
 
     async def _verify_add(self, result: ScriptResult) -> ScriptResult:
         target = result.target

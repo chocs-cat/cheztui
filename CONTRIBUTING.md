@@ -84,7 +84,9 @@ DEC-27 to DEC-30), one instance per front end:
 - Scripted `edit` and `add` (§8) build one-entry plans and execute through
   the same path, with verification afterwards. Scripted edits use the
   internal `_editor`, a 0600 temporary spec and an expected-result hash
-  (DEC-18, DEC-31).
+  (DEC-18, DEC-31). For an encrypted file `_editor` also records which decrypted
+  copy it was given, and `edit.empty_copy` empties it if a stopped chezmoi left
+  it: chezmoi's files are never deleted.
 - The CLI gives `WriteOps` a `runner.Guard`, which runs a scripted write and its
   verification without the terminal, handles Ctrl-C, and can stop them (spec §5
   *Ctrl-C and the terminal*, DEC-55). The TUI has none. It never gives Ctrl-C

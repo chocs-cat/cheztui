@@ -180,6 +180,13 @@ terminal, in a session of their own:
   files are uncommitted, and that the target may not match its source. Before
   the command it is a refusal, since nothing was written; during the
   verification the error says the write had finished.
+- A stopped chezmoi can't remove its decrypted copy of an encrypted file.
+  cheztui empties the copy that `chezmoi edit` gave `_editor` (§8), and leaves
+  the empty file and its directory, which chezmoi made. A copy it can't reach,
+  such as gpg's own, is named in the error. The write doesn't get a `TMPDIR` of
+  cheztui's instead: hooks and what they leave running would inherit a
+  directory that then goes away, and a template that reads `TMPDIR` would
+  render it.
 - Nothing in the write can ask for a passphrase or a password in the terminal.
   A commit that must be signed with a locked key, or a push that must log in,
   fails at once instead of waiting, and so does decrypting a file with a key
@@ -202,7 +209,7 @@ terminal, in a session of their own:
   but nobody reads its output any more, so what still prints can fail: a git
   hook that prints makes the commit fail, and the change stays in the source
   tree, uncommitted. A stuck chezmoi stays behind and has to be ended by hand,
-  and an edit's temporary spec file (§8) isn't deleted.
+  and an edit's temporary directory (§8) isn't deleted.
 
 **Preparation and execution** (`ops.py`, DEC-27). A prepared plan is data,
 not authorization to bypass pre-flight later.
@@ -919,7 +926,10 @@ It runs as one procedure, refusing at the first step that fails:
    is the one the dry run computed, so what lands is what the dry run showed.
    It runs as `python -P -m cheztui _editor`, so a module in the working
    directory can't shadow one cheztui imports. The spec reaches it in a 0600
-   temporary file named by `CHEZTUI_EDIT_SPEC`, deleted afterwards (DEC-18).
+   file named by `CHEZTUI_EDIT_SPEC`, in a temporary directory of cheztui's
+   own, deleted afterwards (DEC-18).
+   For an encrypted source, `_editor` first records, beside that file, which
+   one chezmoi gave it, so that a stopped write's copy can be emptied (§5).
 8. **Verify:** `verified` is true when the source, read again, gives the
    expected hash and `chezmoi verify <target>` exits 0.
 

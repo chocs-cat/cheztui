@@ -23,7 +23,7 @@ from cheztui.runner import Guard
 from tests.conftest import Scratch, requires_chezmoi
 from tests.fake_write import FakeWrite, subcommand
 from tests.test_script_cli import spec_file
-from tests.test_script_ops import setup_file
+from tests.test_script_ops import setup_age, setup_file
 
 WAITING = "cheztui: waiting for the write to finish; Ctrl-C again stops it part-way\n"
 
@@ -172,6 +172,70 @@ def test_the_second_ctrl_c_stops_the_write_and_says_what_it_left(scratch, commit
     assert (payload["commit"], payload["verified"]) == (None, False)
     # git removed its lock, so the user can commit or undo what is there.
     scratch.git("add", "-A")
+
+
+def temp_dir(s: Scratch, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = s.root / "tmp"
+    path.mkdir()
+    monkeypatch.setenv("TMPDIR", str(path))
+    return path
+
+
+def stop(running: Command) -> dict:
+    running.ctrl_c()
+    until(lambda: running.err == WAITING)
+    running.ctrl_c()
+    assert running.process.wait(60) == 1
+    return json.loads(running.out)
+
+
+@requires_chezmoi
+@pytest.mark.parametrize("configured", [False, True])  # chezmoi's own `tempDir`
+def test_a_stopped_edit_leaves_no_decrypted_contents(scratch, committing, monkeypatch, configured):
+    temp = temp_dir(scratch, monkeypatch)
+    setup_age(scratch)
+    config = scratch.config.read_text().replace("autoCommit = false", "autoCommit = true")
+    if configured:
+        temp = scratch.root / "configured"
+        temp.mkdir()
+        config = f"tempDir = {json.dumps(str(temp))}\n{config}"
+    scratch.config.write_text(config)
+    target = scratch.home / ".foo"
+    target.write_text("old\n")
+    scratch.run("add", "--encrypt", str(target))
+    running = start(scratch, committing, "edit", target, "--ops", spec_file(scratch), "--json")
+    (copy,) = temp.glob("chezmoi-encrypted*/.foo")
+    assert copy.read_text() == "new\n"
+    error = stop(running)["error"]
+    assert copy.read_text() == ""  # emptied, and nothing of chezmoi's deleted
+    assert "decrypted" not in error
+    assert not list((scratch.root / "tmp").glob("cheztui-*"))
+    source = scratch.source / "encrypted_dot_foo.age"
+    assert scratch.run("decrypt", str(source)).stdout == "new\n"
+
+
+@requires_chezmoi
+def test_a_stop_names_the_decrypted_copy_it_cant_remove(scratch, monkeypatch):
+    # gpg works on a copy in a directory that only chezmoi knows.
+    temp = temp_dir(scratch, monkeypatch)
+    held = Held(scratch, scratch.root / "hold")
+    hook(  # encrypts by copying, and waits in the write, not in the preview
+        scratch.root / "gpg",
+        f"""case "$(ps -o args= -p $PPID)" in *--dry-run*) ;; *) "{scratch.root}/hold" ;; esac
+while [ $# -gt 1 ]; do [ "$1" = --output ] && out=$2; shift; done
+cp "$1" "$out"
+""",
+    )
+    scratch.config.write_text(
+        f'encryption = "gpg"\n[gpg]\ncommand = "{scratch.root}/gpg"\nrecipient = "nobody"\n'
+        "[git]\nautoCommit = true\n"
+    )
+    (scratch.home / "new").write_text("secret\n")
+    held.go.touch()
+    running = start(scratch, held, "add", scratch.home / "new", "--encrypt", "--json")
+    error = stop(running)["error"]
+    (copy,) = temp.glob("chezmoi-encryption*")
+    assert error.endswith(f"; decrypted contents may be left in {copy}; delete what is there")
 
 
 @requires_chezmoi
