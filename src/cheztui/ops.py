@@ -54,7 +54,7 @@ from cheztui.chezmoi import (
 from cheztui.config import AdoptConfig, Config, SecretsConfig
 from cheztui.edit import Spec, SpecError, apply_spec, sha256, split_lines, unified_diff
 from cheztui.git import Commit, Git, GitError, GitFailed
-from cheztui.runner import Completed, Runner, run_subprocess
+from cheztui.runner import Completed, Guard, Runner, Stopped, run_subprocess
 from cheztui.secrets import MASK, Masker, calls_secret_function
 from cheztui.special import (
     IGNORE,
@@ -1383,6 +1383,51 @@ def outcome_line(
     return f"{VERBS[action]} {name} ({state})"
 
 
+STOPPED_FIRST = "stopped before the write started; nothing was written"
+
+
+def _source_left(result: CommandResult) -> str:
+    """What a failed or stopped command left in the source tree."""
+    if result.reporting_error is not None:
+        return "the source tree may have uncommitted changes"
+    if result.commit is not None:
+        push = "pushed" if result.pushed else "not pushed"
+        return f"chezmoi had committed {result.commit.sha[:7]} ({push})"
+    if result.stray:
+        return f"the source tree has uncommitted changes ({some(result.stray)})"
+    return "the source tree has no uncommitted changes"
+
+
+def half_done(result: CommandResult) -> str:
+    """What a write stopped by a second Ctrl-C may have left half done (DEC-55)."""
+    name = targets_text(result.command.targets)
+    return (
+        f"stopped part-way: {_source_left(result)}, and {name} may not match its source; "
+        "check both with chezmoi status and chezmoi git status"
+    )
+
+
+# What git and ssh print when they had to ask for something and couldn't.
+_UNSIGNED = re.compile(r"failed to sign|failed to write commit object|incorrect passphrase")
+_NO_LOGIN = re.compile(r"could not read (Username|Password)|Permission denied \(")
+
+
+def _no_terminal(stderr: str) -> str | None:
+    """Why git failed, when it may have needed a passphrase: a write that a command
+    line guards has no terminal to type one in (DEC-55)."""
+    if _UNSIGNED.search(stderr):
+        return (
+            "git couldn't sign the commit; if the signing key needs a passphrase, unlock it "
+            "in its agent first, since cheztui can't ask for it"
+        )
+    if _NO_LOGIN.search(stderr):
+        return (
+            "git couldn't log in to push; if that needs a passphrase or a password, store it "
+            "in an agent or a credential helper first, since cheztui can't ask for it"
+        )
+    return None
+
+
 def failed(result: CommandResult) -> bool:
     return result.outcome in ("failed", "refused") or result.reporting_error is not None
 
@@ -1567,11 +1612,17 @@ class WriteOps:
     """
 
     def __init__(
-        self, chezmoi: Chezmoi, config: Config, *, git_runner: Runner | None = None
+        self,
+        chezmoi: Chezmoi,
+        config: Config,
+        *,
+        git_runner: Runner | None = None,
+        guard: Guard | None = None,
     ) -> None:
         self.chezmoi = chezmoi
         self.config = config
         self._git_runner = git_runner if git_runner is not None else run_subprocess
+        self._guard = guard  # a command line's, for Ctrl-C during a write (DEC-55)
         self._lock = asyncio.Lock()
 
     def running(self, chezmoi: Chezmoi) -> WriteOps:
@@ -1620,10 +1671,15 @@ class WriteOps:
         reveal: bool = False,
     ) -> ScriptResult | Refusal:
         target = normalize_target(target)
-        name = display_target(target)
         planned = await self._plan_edit(target, spec, dry_run, allow_drift, reveal)
         if not isinstance(planned, _Edit):
             return planned
+        with self._guarded():
+            return await self._write_edit(target, spec, planned, allow_drift)
+
+    async def _write_edit(
+        self, target: Path, spec: Spec, planned: _Edit, allow_drift: bool
+    ) -> ScriptResult | Refusal:
         # execute takes the same lock and rechecks pre-flight (DEC-27).
         fd, temp_name = tempfile.mkstemp(prefix="cheztui-edit-", suffix=".json")
         try:
@@ -1650,15 +1706,23 @@ class WriteOps:
             outcome = await self.execute(plan, confirmed=True)
         finally:
             Path(temp_name).unlink(missing_ok=True)
-        result_or_refusal = self._script_result(planned.result, outcome)
+        result_or_refusal = self._script_result(
+            planned.result, outcome, auto_commit=planned.preflight.auto_commit
+        )
         if isinstance(result_or_refusal, Refusal) or result_or_refusal.error is not None:
             return result_or_refusal
+        return await self._checked_after(
+            result_or_refusal, self._verify_edit(result_or_refusal, planned)
+        )
+
+    async def _verify_edit(self, result: ScriptResult, planned: _Edit) -> ScriptResult:
         actual, verified = await asyncio.gather(
-            self._edit_bytes(planned.source, planned.result.encrypted), self.chezmoi.verify(target)
+            self._edit_bytes(planned.source, result.encrypted), self.chezmoi.verify(result.target)
         )
         verified = verified and hashlib.sha256(actual).hexdigest() == planned.expected
+        name = display_target(result.target)
         return replace(
-            result_or_refusal,
+            result,
             verified=verified,
             error=None if verified else f"{name} doesn't verify after the edit",
         )
@@ -1765,15 +1829,44 @@ class WriteOps:
             whole=True,
         )
 
-    def _script_result(self, result: ScriptResult, outcome: WriteResult) -> ScriptResult | Refusal:
+    def _guarded(self) -> contextlib.AbstractContextManager[None]:
+        return self._guard.protecting() if self._guard is not None else contextlib.nullcontext()
+
+    @property
+    def _stopped(self) -> bool:
+        """Whether a second Ctrl-C stopped the write (DEC-55)."""
+        return self._guard is not None and self._guard.stopped
+
+    async def _checked_after(
+        self, result: ScriptResult, check: Coroutine[Any, Any, ScriptResult]
+    ) -> ScriptResult:
+        """`check`, which verifies a finished write, unless a second Ctrl-C ends it."""
+        if self._guard is None:
+            return await check
+        try:
+            return await self._guard.stoppable(check)
+        except Stopped:
+            name = display_target(result.target)
+            error = f"stopped before {name} was verified; the write itself had finished"
+            return replace(result, verified=False, error=error)
+
+    def _script_result(
+        self, result: ScriptResult, outcome: WriteResult, *, auto_commit: bool
+    ) -> ScriptResult | Refusal:
         if outcome.refused:
             return Refusal(outcome.refused)
         (done,) = outcome.results
         if done.outcome == "refused":
+            if self._stopped:  # a check it ended, whose own error would mislead
+                return Refusal(STOPPED_FIRST)
             return Refusal(done.error or "write refused", done.stray)
         error = done.error
-        if done.reporting_error is not None:
+        if done.outcome == "failed" and self._stopped:
+            error = half_done(done)
+        elif done.reporting_error is not None:
             error = f"the command ran but reporting failed: {done.reporting_error}"
+        elif error is not None and (done.commit is not None or (auto_commit and done.stray)):
+            error += f"; {_source_left(done)}"
         return replace(
             result,
             commit=done.commit,
@@ -1797,25 +1890,31 @@ class WriteOps:
         reveal: bool = False,
     ) -> ScriptResult | Refusal:
         target = normalize_target(target)
-        name = display_target(target)
         planned = await self._plan_add(target, template, encrypt, dry_run, reveal)
         if isinstance(planned, (ScriptResult, Refusal)):
             return planned
         result, plan = planned
-        outcome = await self.execute(plan, confirmed=True)
-        result_or_refusal = self._script_result(result, outcome)
-        if isinstance(result_or_refusal, Refusal) or result_or_refusal.error is not None:
-            return result_or_refusal
+        with self._guarded():
+            outcome = await self.execute(plan, confirmed=True)
+            result_or_refusal = self._script_result(
+                result, outcome, auto_commit=plan.preflight.auto_commit
+            )
+            if isinstance(result_or_refusal, Refusal) or result_or_refusal.error is not None:
+                return result_or_refusal
+            return await self._checked_after(result_or_refusal, self._verify_add(result_or_refusal))
+
+    async def _verify_add(self, result: ScriptResult) -> ScriptResult:
+        target = result.target
         managed = await sanitized(self.chezmoi.managed(targets=[target]), None, whole=True)
         entry_after = next((e for e in managed.values() if e.absolute == target), None)
         if entry_after is None:
-            return replace(result_or_refusal, verified=False, error="chezmoi added nothing")
+            return replace(result, verified=False, error="chezmoi added nothing")
         verified = await self.chezmoi.verify(target)
         return replace(
-            result_or_refusal,
+            result,
             source=entry_after.source_absolute,
             verified=verified,
-            error=None if verified else f"{name} doesn't verify after the add",
+            error=None if verified else f"{display_target(target)} doesn't verify after the add",
         )
 
     @_prepares
@@ -3311,6 +3410,8 @@ class WriteOps:
                 return result
             result = await self._collect(result, git, before, mask)
             return _own_state(result, command.rules_out.file, pf)
+        if self._stopped:
+            return _refused(command, STOPPED_FIRST)
         args = command.argv[len(plan.prefix) :]
         try:
             done = await self.chezmoi.run(*args, check=False, runner=runner, env=env)
@@ -3328,13 +3429,14 @@ class WriteOps:
                 ]
                 if editor_errors:
                     error = editor_errors[-1]
+            no_terminal = _no_terminal(stderr) if failed and self._guard is not None else None
             result = CommandResult(
                 command,
                 "failed" if failed else "dry run" if self.chezmoi.dry_run else "ok",
                 returncode=done.returncode,
                 stdout=mask(_decode(done.stdout)),
                 stderr=mask(stderr),
-                error=mask(error) if failed else None,
+                error=(no_terminal or mask(error)) if failed else None,
             )
             del done, stderr  # raw output stays transient (DEC-30)
         return await self._collect(result, git, before, mask)

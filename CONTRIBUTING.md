@@ -85,6 +85,9 @@ DEC-27 to DEC-30), one instance per front end:
   the same path, with verification afterwards. Scripted edits use the
   internal `_editor`, a 0600 temporary spec and an expected-result hash
   (DEC-18, DEC-31).
+- The CLI gives `WriteOps` a `runner.Guard`, which runs a scripted write and its
+  verification without the terminal, handles Ctrl-C, and can stop them (spec §5
+  *Ctrl-C and the terminal*, DEC-55). The TUI has none.
 - Each `WriteCommand.env` reaches only its command.
 - Interactive writes (edit, merge) take a front end's runner
   (`interactive_runner`, plus `interactive_env`); `chezmoi.py` still builds

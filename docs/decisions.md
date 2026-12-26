@@ -768,3 +768,32 @@ the preview, or leaving it to the user as chezmoi does, were the alternatives;
 nobody presses `X` on `~/.local` to lose the repo that holds their dotfiles.
 
 *Where:* `docs/spec.md` §6 (Adopt).
+
+## DEC-55: The CLI's writes run without the terminal; a second Ctrl-C stops them (2026-12)
+
+A terminal sends Ctrl-C to every process of a command. So one Ctrl-C in
+`cheztui edit` or `add` also stopped chezmoi or its git, and left an edit
+applied but uncommitted; a second one killed chezmoi part-way without a word.
+Now the first only says that cheztui is waiting for the write, and that a second
+one stops it. The second stays as a deliberate way out of a stuck chezmoi, and
+cheztui then says what may be half done. Making the second wait too would leave
+no way out short of killing cheztui.
+
+For the first to be safe, the write must not get Ctrl-C at all. The choice (A)
+is to cut it off from the terminal. The cost: nothing in the write can ask for a
+passphrase or a password there, so signing or pushing with a locked key fails
+at once, with an error that says so. Agents, which use these commands most, have
+no terminal to type in anyway. The alternatives:
+
+- (B) Keep the terminal, and have chezmoi ignore Ctrl-C. Passphrases can still
+  be typed, but git's hooks get the Ctrl-C all the same, so the first one can
+  still make a commit fail (observed with chezmoi 2.71 and git 2.54), and
+  probably a push over ssh.
+- (C) Hand the terminal to the write only when something in it asks for input.
+  It keeps both, except that Ctrl-C at a prompt reaches the write, but takes job
+  control in the write path.
+
+This is about the command line only. In the TUI a started write still can't be
+stopped (DEC-27).
+
+*Where:* `docs/spec.md` §5 (Ctrl-C and the terminal), §7, §8.
