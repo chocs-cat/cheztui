@@ -1129,6 +1129,7 @@ class WriteCommand:
     env: tuple[tuple[str, str], ...] = ()
     rules: Rules | None = None
     rules_out: RulesOut | None = None
+    refuse_drift: bool = False  # a scripted edit's, without --allow-drift (spec §8)
 
     @property
     def name(self) -> str:
@@ -1736,6 +1737,7 @@ class WriteOps:
                 (*prefix, *args),
                 False,
                 (("EDITOR", editor), ("VISUAL", editor), ("CHEZTUI_EDIT_SPEC", str(handover))),
+                refuse_drift=not allow_drift,
             )
             plan = WritePlan(planned.preflight, (planned.entry,), (command,), prefix=prefix)
             outcome = await self.execute(plan, confirmed=True)
@@ -1786,12 +1788,9 @@ class WriteOps:
                 return Refusal(f"{name} isn't a regular file; cheztui edit edits one file's text")
             is_template = any(e.absolute == target for e in templates.values())
             is_encrypted = any(e.absolute == target for e in encrypted.values())
-            status = await sanitized(self.chezmoi.status([target]), None, whole=True)
-            if status and not allow_drift:
-                return Refusal(
-                    f"{name} has drifted ({status[0].columns}); applying would overwrite it. "
-                    "Resolve it first, or pass --allow-drift"
-                )
+            drifted = await self._drifted(target)
+            if drifted and not allow_drift:
+                return Refusal(drifted)
             # A git failure raises: cheztui couldn't look, it didn't refuse (DEC-41).
             pf = await self.preflight()
             if pf.edit_command:
@@ -1841,6 +1840,16 @@ class WriteOps:
                 WriteEntry(target, source, "edit", True), tags, masker
             )
             return _Edit(result, pf, write_entry, source, sha256(new))
+
+    async def _drifted(self, target: Path) -> str | None:
+        """Why a scripted edit without --allow-drift can't take `target`, or None."""
+        status = await sanitized(self.chezmoi.status([target]), None, whole=True)
+        if not status:
+            return None
+        return (
+            f"{display_target(target)} has drifted ({status[0].columns}); applying would "
+            "overwrite it. Resolve it first, or pass --allow-drift"
+        )
 
     async def _managed_at(self, target: Path) -> dict[str, ManagedEntry]:
         """chezmoi's managed entries at `target`, none when it is outside the destination.
@@ -3374,7 +3383,7 @@ class WriteOps:
             commands = plan.commands
             for i, command in enumerate(commands):
                 # First: chezmoi can wait in it, and no check may be older than a wait.
-                pf = await self._lock_held(command) or await self._recheck(plan, command)
+                pf = await self._cant_start(plan, command) or await self._recheck(plan, command)
                 if isinstance(pf, CommandResult):
                     results.append(pf)
                     return _result(results, commands[i + 1 :], warning, self.chezmoi.dry_run)
@@ -3394,17 +3403,32 @@ class WriteOps:
                     return _result(results, commands[i + 1 :], warning, self.chezmoi.dry_run)
             return _result(results, (), warning, self.chezmoi.dry_run)
 
-    async def _lock_held(self, command: WriteCommand) -> CommandResult | None:
-        """The refusal of a command that would stop half done on chezmoi's lock,
-        while another write holds it (spec §5)."""
-        if command.action not in CHANGES_BEFORE_LOCK:
+    async def _cant_start(self, plan: WritePlan, command: WriteCommand) -> CommandResult | None:
+        """The refusal of a command while another write holds chezmoi's lock, when it
+        would stop half done on it or a check of its own could wait for it (spec §5),
+        or of a scripted edit whose target has changed since it was planned (§8)."""
+        if command.action not in CHANGES_BEFORE_LOCK and not await self._exact_asks(plan, command):
             return None
-        checks = replace(self.chezmoi, stop_on_lock=True)
+        checks = self.running(replace(self.chezmoi, stop_on_lock=True))
         try:
-            await sanitized(checks.source_path(), None, whole=True)
+            await sanitized(checks.chezmoi.source_path(), None, whole=True)
+            # Ahead of the pre-flight like the lock, since it can meet the lock too.
+            drifted = await checks._drifted(command.targets[0]) if command.refuse_drift else None
         except (ChezmoiError, LockHeld) as e:  # masked, or only chezmoi's lock error
             return _refused(command, f"pre-flight failed: {e}")
-        return None
+        return _refused(command, drifted) if drifted else None
+
+    async def _exact_asks(self, plan: WritePlan, command: WriteCommand) -> bool:
+        """Whether `_cant_all_be_exact` will ask chezmoi about a pipe or the like,
+        with a dry run that commits what is uncommitted once it has the lock."""
+        if not _sets_exact(plan, command):
+            return False
+        for target in command.targets:
+            # One that can't be listed is refused, or left alone, without asking.
+            with contextlib.suppress(OSError):
+                if await asyncio.to_thread(_special_files, target, deep=False):
+                    return True
+        return False
 
     async def _recheck(self, plan: WritePlan, command: WriteCommand) -> Preflight | CommandResult:
         """A fresh pre-flight before a command (DEC-27), or the refusal that stops here."""
@@ -3443,7 +3467,7 @@ class WriteOps:
             if command.action == "destroy":
                 # Again, on what is there now: a preview can stay open (DEC-44).
                 reasons = await checks._in_the_way(command.targets, pf)
-            elif command.action == "chattr" and "+exact" in plan.modifiers.split(","):
+            elif _sets_exact(plan, command):
                 reasons = await checks._cant_all_be_exact(command.targets, pf)
             else:
                 reasons = {}
@@ -4093,6 +4117,10 @@ def _refusal(plan: WritePlan, *, confirmed: bool) -> str | None:
 def _refused(command: WriteCommand, reason: str, stray: tuple[str, ...] = ()) -> CommandResult:
     """A command that didn't run: nothing it would write has changed."""
     return CommandResult(command, "refused", error=reason, stray=stray)
+
+
+def _sets_exact(plan: WritePlan, command: WriteCommand) -> bool:
+    return command.action == "chattr" and "+exact" in plan.modifiers.split(",")
 
 
 def _masks_whole(plan: WritePlan, command: WriteCommand) -> bool:

@@ -269,11 +269,12 @@ async def test_a_scripted_edit_refuses_while_another_write_runs(scratch: Scratch
 
 
 def end_in_the_lock_check(cz: Chezmoi, release: Path, change: Callable[[], object]) -> None:
-    """Make `change`, and end the outside write, while `cz` first checks the lock."""
+    """Make `change`, and end the outside write, while `cz` first waits for the lock:
+    in the check for it, or in a dry run that no check came before."""
     runner = cz.runner
 
     async def during(argv: Sequence[str], **kwargs) -> Completed:
-        if subcommand(argv)[0] != "source-path" or release.exists():
+        if subcommand(argv)[0] not in ("source-path", "add") or release.exists():
             return await runner(argv, **kwargs)
         check = asyncio.ensure_future(runner(argv, **kwargs))
         change()
@@ -310,7 +311,7 @@ async def test_a_destroy_spares_a_file_made_while_it_waited(scratch: Scratch):
 
 
 @requires_chezmoi
-@pytest.mark.parametrize("action", [forget, add])
+@pytest.mark.parametrize("action", [forget, add, set_exact])
 async def test_a_confirmed_write_commits_no_edit_made_while_it_waited(
     scratch: Scratch, action: Action
 ):
@@ -320,14 +321,31 @@ async def test_a_confirmed_write_commits_no_edit_made_while_it_waited(
     ops = live_ops(scratch, cz)
     plan = await (await action(scratch))(ops)
     assert not plan.blocked, plan.error
+    # What makes `exact` ask chezmoi, with a dry run that commits.
+    os.mkfifo(scratch.home / ".d" / "pipe")
     async with outside_write(scratch, target) as release:
         committed = snapshot(scratch)[0]
         by_hand = scratch.source / "dot_d" / "x"
         end_in_the_lock_check(cz, release, lambda: by_hand.write_text("by hand\n"))
         (done,) = (await ops.execute(plan, confirmed=True)).results
         assert release.exists()
-    assert (done.outcome, done.stray) == ("refused", ("dot_d/x",))
     assert snapshot(scratch)[:2] == (committed, " M dot_d/x\n")
+    assert (done.outcome, done.stray) == ("refused", ("dot_d/x",))
+
+
+@requires_chezmoi
+async def test_exact_needs_no_free_lock_without_a_pipe(scratch: Scratch):
+    target = setup(scratch)
+    scratch.set_auto_commit(True)
+    ops = live_ops(scratch)
+    plan = await (await set_exact(scratch))(ops)
+    async with outside_write(scratch, target):
+        # The other write is in this hook already; the one below must not wait in it too.
+        (scratch.source / ".git" / "hooks" / "post-commit").unlink()
+        async with asyncio.timeout(30):
+            (done,) = (await ops.execute(plan, confirmed=True)).results
+    assert done.outcome == "ok", done
+    assert (scratch.source / "exact_dot_d" / "x").exists()
 
 
 async def test_a_preview_starts_over_whatever_waited():

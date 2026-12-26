@@ -79,8 +79,11 @@ DEC-27 to DEC-30), one instance per front end:
   only describes a write; executing it always checks again, and never waits
   for the lock. For an action in `CHANGES_BEFORE_LOCK` it first checks that
   the lock is free, since chezmoi would change files and only then fail on it.
-  Keep that check ahead of the pre-flight and the others: chezmoi can wait a
-  second in it, and no check may be older than a wait.
+  It does the same before setting `exact` on a directory that holds a pipe or
+  the like, since checking that takes a dry run. For a scripted edit without
+  `--allow-drift` it then reads the target's status again. Keep both ahead of
+  the pre-flight and the others: chezmoi can wait a second in them, and no
+  check may be older than a wait.
 - Scripted `edit` and `add` (§8) build one-entry plans and execute through
   the same path, with verification afterwards. Scripted edits use the
   internal `_editor`, a 0600 temporary spec and an expected-result hash

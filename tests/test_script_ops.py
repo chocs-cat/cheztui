@@ -182,6 +182,33 @@ async def test_allow_drift(scratch):
 
 
 @requires_chezmoi
+@pytest.mark.parametrize("allow_drift", [False, True])
+async def test_a_target_changed_after_planning(scratch, allow_drift):
+    target = setup_file(scratch)
+    scratch.set_auto_commit(True)
+    ops = write_ops(scratch)
+    execute = ops.execute
+
+    async def late(plan: WritePlan, *, confirmed: bool):
+        target.write_text("changed\n")
+        return await execute(plan, confirmed=confirmed)
+
+    before, head = tree(scratch), scratch.git("rev-parse", "HEAD").stdout
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ops, "execute", late)
+        result = await ops.edit(target, SPEC, allow_drift=allow_drift)
+    if allow_drift:
+        assert assert_result(result).verified
+        assert target.read_bytes() == b"new\n"
+        return
+    assert isinstance(result, Refusal), result
+    assert "has drifted (MM)" in result.message
+    assert target.read_bytes() == b"changed\n"
+    assert tree(scratch) == before
+    assert scratch.git("rev-parse", "HEAD").stdout == head
+
+
+@requires_chezmoi
 @pytest.mark.parametrize("mode", ["dry", "global", "skip"])
 async def test_edit_no_write(scratch, mode):
     target = setup_file(scratch)
