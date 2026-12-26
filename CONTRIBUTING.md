@@ -77,8 +77,10 @@ DEC-27 to DEC-30), one instance per front end:
   runs it once, and reports the commit from `HEAD` before and after, the
   push state, and masked output, stopping at the first failure. A plan
   only describes a write; executing it always checks again, and never waits
-  for the lock. Before an action in `CHANGES_BEFORE_LOCK` it checks that the
-  lock is free, since chezmoi would change files and only then fail on it.
+  for the lock. For an action in `CHANGES_BEFORE_LOCK` it first checks that
+  the lock is free, since chezmoi would change files and only then fail on it.
+  Keep that check ahead of the pre-flight and the others: chezmoi can wait a
+  second in it, and no check may be older than a wait.
 - Scripted `edit` and `add` (§8) build one-entry plans and execute through
   the same path, with verification afterwards. Scripted edits use the
   internal `_editor`, a 0600 temporary spec and an expected-result hash

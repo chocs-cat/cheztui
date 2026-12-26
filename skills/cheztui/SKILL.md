@@ -155,6 +155,9 @@ refusals are its safety: do what each one asks, never look for a way past it.
   `stray` list): those files are the user's work in progress, which chezmoi's
   commit would sweep in. Name the `stray` files to the user and stop. Never
   commit, stash or delete them to get a clean tree.
+- **Another chezmoi write is running** (`… timeout obtaining persistent state
+  lock …`): run the same command again once it has ended. Never stop the other
+  one or delete chezmoi's state.
 - **chezmoi's `edit.command` is set**: chezmoi would open the user's editor
   instead of cheztui's. Tell the user; don't change their chezmoi config.
 - **Reached through a symlink** (`… is reached through a symlink: ~/.local`):
