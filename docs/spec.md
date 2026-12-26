@@ -909,8 +909,11 @@ It runs as one procedure, refusing at the first step that fails:
    applying would clobber the target. `--allow-drift` overrides, and passes
    `--force` so the apply overwrites the target's change. Without it, the
    status is read again before the command (step 7), between the check for
-   chezmoi's lock and the pre-flight (§5): a target changed since is refused
-   the same way, with nothing written.
+   chezmoi's lock and the pre-flight (§5): a target changed by then is refused
+   the same way, with nothing written. One changed later, during the pre-flight
+   or while chezmoi runs the editor, isn't caught: chezmoi then fails rather
+   than overwrite it, and the edit stays in the source, uncommitted (*Failures
+   after the write starts* below).
 4. **Pre-flight.** The write path's pre-flight (§5); a dirty tree that blocks
    is a refusal listing the stray files. A pre-flight that can't read git
    (git missing, or no repository) exits 3 like a failed chezmoi read
