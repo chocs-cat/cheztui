@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.2](https://github.com/johnfoland/cheztui/compare/v0.2.1...v0.2.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **chezmoi:** refuse a write that would stop half done while another chezmoi write runs ([#146](https://github.com/johnfoland/cheztui/issues/146)) ([57ff168](https://github.com/johnfoland/cheztui/commit/57ff168324fa78fdcde5aa889e47dbfaa1f48489)), refs [#141](https://github.com/johnfoland/cheztui/issues/141)
+* **cli:** let a running write finish on Ctrl-C, and say what a second one leaves ([#151](https://github.com/johnfoland/cheztui/issues/151)) ([a9b36a8](https://github.com/johnfoland/cheztui/commit/a9b36a8e86a2fea62ba567bf90f2d759e6a11d16)), refs [#131](https://github.com/johnfoland/cheztui/issues/131)
+
 ## [0.2.1](https://github.com/chocs-cat/cheztui/compare/v0.2.0...v0.2.1) (2026-12-25)
 
 
