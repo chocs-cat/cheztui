@@ -119,7 +119,10 @@ async def until(pilot: Pilot, check: Callable[[], bool]) -> None:
 
 
 async def until_modal(pilot: Pilot) -> PreviewModal:
-    await until(pilot, lambda: isinstance(pilot.app.screen, PreviewModal))
+    # On screen isn't yet filled in: its text, and what has the focus, come as it mounts.
+    await until(
+        pilot, lambda: isinstance(pilot.app.screen, PreviewModal) and pilot.app.screen.is_mounted
+    )
     screen = pilot.app.screen
     assert isinstance(screen, PreviewModal)
     return screen
