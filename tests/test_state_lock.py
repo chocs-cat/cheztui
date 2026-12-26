@@ -142,6 +142,19 @@ async def forget(scratch: Scratch) -> Prepare:
     )
 
 
+async def destroy(scratch: Scratch) -> Prepare:
+    return lambda ops: ops.prepare(
+        "destroy", [row(scratch.home / ".b", source=scratch.source / "dot_b")]
+    )
+
+
+async def re_add(scratch: Scratch) -> Prepare:
+    (scratch.home / ".b").write_text("changed too\n")
+    return lambda ops: ops.prepare(
+        "re-add", [row(scratch.home / ".b", source=scratch.source / "dot_b")]
+    )
+
+
 async def add(scratch: Scratch) -> Prepare:
     return lambda ops: ops.prepare_add([UnmanagedEntry(scratch.home / ".new", "file")])
 
@@ -194,7 +207,7 @@ async def test_a_preview_that_waited_checks_the_tree_again(
 
 
 @requires_chezmoi
-@pytest.mark.parametrize("action", [add, set_exact])
+@pytest.mark.parametrize("action", [add, set_exact, forget, destroy, re_add])
 async def test_a_confirmed_write_refuses_without_waiting(scratch: Scratch, action: Action):
     target = setup(scratch)
     scratch.set_auto_commit(True)

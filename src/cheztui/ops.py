@@ -1009,6 +1009,9 @@ INTERACTIVE: frozenset[Action] = frozenset(
     {"edit", "edit-source", "edit-special", "merge"}
 )  # DEC-4
 ONE_TARGET: frozenset[Action] = frozenset({"edit", "edit-source"})
+# chezmoi changes files for these before it takes its state's lock, so one that
+# finds it held fails half done, with nothing committed (#141).
+CHANGES_BEFORE_LOCK: frozenset[Action] = frozenset({"re-add", "forget", "destroy"})
 PREVIEW_FLAGS = ("--dry-run", "--verbose", "--no-pager", "--color=false", "--use-builtin-diff")
 
 # What the attribute picker sets, by kind, in the order it lists them (spec §6
@@ -3260,7 +3263,6 @@ class WriteOps:
         # would come after chezmoi's own second of waiting.
         checks = self.running(replace(self.chezmoi, stop_on_lock=True))
         try:
-            before = await git.head()
             if command.action == "destroy":
                 # Again, on what is there now: a preview can stay open (DEC-44).
                 reasons = await checks._in_the_way(command.targets, pf)
@@ -3276,6 +3278,11 @@ class WriteOps:
                 reason = await checks._cant_adopt(command, pf)
                 if reason is not None:
                     return _refused(command, reason)
+            if command.action in CHANGES_BEFORE_LOCK:
+                # Last, so little time is left for another write to start.
+                await checks.chezmoi.source_path()
+            # After the checks: chezmoi may have waited in one for another's commit.
+            before = await git.head()
         except (ChezmoiError, GitError, LockHeld) as e:
             return _refused(command, f"pre-flight failed: {mask(str(e))}")
         if command.action == "edit-special":
