@@ -198,9 +198,11 @@ terminal, in a session of their own:
   closed pipe, ends the same way.
 - Killing cheztui doesn't stop the write. A SIGTERM to cheztui or its process
   group, or closing the terminal, ends cheztui only: chezmoi goes on in its own
-  session, and normally finishes and commits, with nobody to report the result.
-  A stuck chezmoi stays behind and has to be ended by hand, and an edit's
-  temporary spec file (§8) isn't deleted.
+  session, with nobody to report the result. It normally finishes and commits,
+  but nobody reads its output any more, so what still prints can fail: a git
+  hook that prints makes the commit fail, and the change stays in the source
+  tree, uncommitted. A stuck chezmoi stays behind and has to be ended by hand,
+  and an edit's temporary spec file (§8) isn't deleted.
 
 **Preparation and execution** (`ops.py`, DEC-27). A prepared plan is data,
 not authorization to bypass pre-flight later.

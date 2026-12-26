@@ -208,8 +208,9 @@ commit, pushed, verified}`; `add --json` the same without `skipped`, and
 - Interrupting the command (SIGINT) while it writes doesn't stop it: it says it
   is waiting. A second one stops the write part-way; don't send it unless the
   user says to. Killing the command (SIGTERM, SIGKILL, a timeout) leaves the
-  write running with nobody to report it: before you run it again, check the
-  source repo's last commit and `cheztui status --json`.
+  write running with nobody to report it, and its commit can fail: before you
+  run it again, check the source repo's last commit, that its tree is clean (see
+  *Beyond cheztui*), and `cheztui status --json`.
 
 A refusal is `{"error": "…"}`, plus `"stray": [path, …]` for a dirty tree.
 Exit 2 and 3 print their message on stderr and nothing on stdout.
