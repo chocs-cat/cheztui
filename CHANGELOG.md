@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.3](https://github.com/johnfoland/cheztui/compare/v0.2.2...v0.2.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **cli:** leave no decrypted contents when an encrypted edit is stopped ([#162](https://github.com/johnfoland/cheztui/issues/162)) ([bb24d61](https://github.com/johnfoland/cheztui/commit/bb24d6104f81c9c23e0b2ad04a92898e0467c200)), refs [#154](https://github.com/johnfoland/cheztui/issues/154)
+* **cli:** never report a finished write as nothing written ([#158](https://github.com/johnfoland/cheztui/issues/158)) ([b23acbb](https://github.com/johnfoland/cheztui/commit/b23acbbf7d5520b4acb75926d841371e94df3ad9)), refs [#152](https://github.com/johnfoland/cheztui/issues/152) [#153](https://github.com/johnfoland/cheztui/issues/153)
+* refuse an exact or a scripted edit that went out of date before it ran ([#165](https://github.com/johnfoland/cheztui/issues/165)) ([d55edc7](https://github.com/johnfoland/cheztui/commit/d55edc77c27a0e8d243abbeca1e2e48f2f9effa2)), refs [#148](https://github.com/johnfoland/cheztui/issues/148)
+
 ## [0.2.2](https://github.com/johnfoland/cheztui/compare/v0.2.1...v0.2.2) (2026-12-26)
 
 
