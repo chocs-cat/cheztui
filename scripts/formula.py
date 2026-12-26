@@ -47,7 +47,7 @@ class Cheztui < Formula
   include Language::Python::Virtualenv
 
   desc "Clean, fast TUI for chezmoi"
-  homepage "https://github.com/chocs-cat/cheztui"
+  homepage "https://github.com/johnfoland/cheztui"
   url "{url}"
   sha256 "{sha256}"
   license "MIT"

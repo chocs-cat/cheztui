@@ -195,7 +195,7 @@ commit, pushed, verified}`; `add --json` the same without `skipped`, and
 A refusal is `{"error": "…"}`, plus `"stray": [path, …]` for a dirty tree.
 Exit 2 and 3 print their message on stderr and nothing on stdout.
 `cheztui: command not found` means cheztui isn't installed: Homebrew
-(`brew tap chocs-cat/tap && brew trust --tap chocs-cat/tap && brew install chocs-cat/tap/cheztui`) or PyPI (`uv tool install cheztui`).
+(`brew tap johnfoland/tap && brew trust --tap johnfoland/tap && brew install johnfoland/tap/cheztui`) or PyPI (`uv tool install cheztui`).
 
 ## Beyond cheztui
 

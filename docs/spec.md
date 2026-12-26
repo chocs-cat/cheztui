@@ -50,9 +50,9 @@ Same shape as corral and tack.
 | Watching | watchfiles |
 | Build | hatchling, uv, `uv.lock` |
 | Checks | pytest + pytest-asyncio + pytest-textual-snapshot + pytest-xdist, ruff (corral's rule set), ty |
-| Repo | `chocs-cat/cheztui`, default branch `master`, MIT |
+| Repo | `johnfoland/cheztui`, default branch `master`, MIT |
 | Releases | release-please, Conventional Commits, CI-gated `master` |
-| Distribution | PyPI, Homebrew `chocs-cat/tap/cheztui` (`depends_on "chezmoi"`, and `"rust" => :build` for watchfiles, DEC-12), Claude plugin manifest (`.claude-plugin/`) |
+| Distribution | PyPI, Homebrew `johnfoland/tap/cheztui` (`depends_on "chezmoi"`, and `"rust" => :build` for watchfiles, DEC-12), Claude plugin manifest (`.claude-plugin/`) |
 | Platforms | macOS and Linux |
 | Requires | chezmoi ≥ 2.60, checked once per run; below it the CLI exits 3 and the TUI shows the error. A version string that isn't `vX.Y.Z` (a development build prints `dev`) passes (DEC-21) |
 

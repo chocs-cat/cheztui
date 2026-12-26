@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chocs-cat/cheztui/master/docs/logo-dark.svg">
-  <img alt="cheztui" src="https://raw.githubusercontent.com/chocs-cat/cheztui/master/docs/logo-light.svg" height="64">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/johnfoland/cheztui/master/docs/logo-dark.svg">
+  <img alt="cheztui" src="https://raw.githubusercontent.com/johnfoland/cheztui/master/docs/logo-light.svg" height="64">
 </picture>
 
 A clean, fast TUI for [chezmoi](https://www.chezmoi.io/): see what drifted,
@@ -15,7 +15,7 @@ agents, including `cheztui edit` for safe scripted edits to managed files.
 **Status:** v0.1 brought the Drift view and the agent CLI (`status`, `verify`,
 `edit`, `add`); v0.2 adds the Files view (and `cheztui files`) and Adopt (and
 `cheztui unmanaged`). The other views in [docs/spec.md](docs/spec.md) arrive
-with the later [milestones](https://github.com/chocs-cat/cheztui/milestones).
+with the later [milestones](https://github.com/johnfoland/cheztui/milestones).
 
 ## Install
 
@@ -25,12 +25,12 @@ of two ways; either gives you the `cheztui` command.
 ### Homebrew
 
 ```sh
-brew tap chocs-cat/tap
-brew trust --tap chocs-cat/tap
-brew install chocs-cat/tap/cheztui
+brew tap johnfoland/tap
+brew trust --tap johnfoland/tap
+brew install johnfoland/tap/cheztui
 ```
 
-The formula lives in the `chocs-cat/tap` tap and brings its own Python and
+The formula lives in the `johnfoland/tap` tap and brings its own Python and
 chezmoi. Recent Homebrew refuses formulae from a tap you haven't trusted,
 hence `brew trust`.
 
@@ -187,7 +187,7 @@ chezmoi-managed files through cheztui's `--json` CLI. The repo is also a
 Claude Code plugin marketplace:
 
 ```
-/plugin marketplace add chocs-cat/cheztui
+/plugin marketplace add johnfoland/cheztui
 /plugin install cheztui@cheztui
 ```
 
@@ -202,7 +202,7 @@ uv run cheztui        # the dev install
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the layout and the release process.
-Outside pull requests aren't taken yet; [issues](https://github.com/chocs-cat/cheztui/issues)
+Outside pull requests aren't taken yet; [issues](https://github.com/johnfoland/cheztui/issues)
 and bug reports are welcome.
 
 ## License

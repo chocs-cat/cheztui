@@ -25,9 +25,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/chocs-cat/cheztui"
-Changelog = "https://github.com/chocs-cat/cheztui/blob/master/CHANGELOG.md"
-Issues = "https://github.com/chocs-cat/cheztui/issues"
+Homepage = "https://github.com/johnfoland/cheztui"
+Changelog = "https://github.com/johnfoland/cheztui/blob/master/CHANGELOG.md"
+Issues = "https://github.com/johnfoland/cheztui/issues"
 
 [project.scripts]
 cheztui = "cheztui.cli:main"
