@@ -240,9 +240,7 @@ async def test_a_confirmed_write_refuses_without_waiting(scratch: Scratch, actio
 
 
 @requires_chezmoi
-async def test_a_scripted_edit_refuses_while_another_write_runs(
-    scratch: Scratch, monkeypatch: pytest.MonkeyPatch
-):
+async def test_a_scripted_edit_refuses_while_another_write_runs(scratch: Scratch):
     target = setup(scratch)
     scratch.set_auto_commit(True)
     ops = live_ops(scratch)
@@ -257,13 +255,14 @@ async def test_a_scripted_edit_refuses_while_another_write_runs(
             before.append(snapshot(scratch))
             return await execute(plan, confirmed=confirmed)
 
-        monkeypatch.setattr(ops, "execute", late)
-        refused = await ops.edit(scratch.home / ".b", spec)
+        # Its own patch: undoing the fixture's would undo the scratch HOME with it.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(ops, "execute", late)
+            refused = await ops.edit(scratch.home / ".b", spec)
         assert isinstance(refused, Refusal), refused
         assert "persistent state lock" in refused.message
         assert [snapshot(scratch)] == before
     assert [snapshot(scratch)] == before
-    monkeypatch.undo()
     done = await ops.edit(scratch.home / ".b", spec)
     assert isinstance(done, ScriptResult), done
     assert (done.error, done.verified) == (None, True)
