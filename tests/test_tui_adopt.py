@@ -19,12 +19,13 @@ from cheztui.tui.app import CheztuiApp
 from cheztui.tui.views.adopt import AdoptView
 from cheztui.tui.views.base import RowList
 from cheztui.tui.views.drift import DriftView
-from cheztui.tui.widgets.picker import AttributePicker, FlagPicker
+from cheztui.tui.widgets.picker import FlagPicker
 from tests.conftest import Scratch, requires_chezmoi
 from tests.fake_chezmoi import FakeChezmoi
 from tests.fake_write import H, S, subcommand
 from tests.test_tui import TOKEN, make_app, text
 from tests.test_tui_actions import live_app, log_line, logged, settled, until, until_modal, writes
+from tests.test_tui_attributes import until_asked, until_picker
 from tests.test_tui_confirm import snapshot_root  # noqa: F401 (a fixture)
 from tests.test_tui_files import files, key_bar, root  # noqa: F401 (a fixture)
 
@@ -500,7 +501,7 @@ async def test_live_from_adopting_to_destroying(scratch: Scratch, monkeypatch):
 
         await on(target)
         await pilot.press("c")
-        await until(pilot, lambda: isinstance(app.screen, AttributePicker))
+        await until_picker(pilot)
         await pilot.press("space", "enter")
         await confirm()
         await done("changed attributes of ~/.config/tool.conf")
@@ -520,7 +521,7 @@ async def test_live_from_adopting_to_destroying(scratch: Scratch, monkeypatch):
         other = scratch.home / ".mine"
         await on(other)
         await pilot.press("X")
-        await until_modal(pilot)
+        await until_asked(pilot)
         await pilot.press(*"destroy", "enter")
         await done("destroyed ~/.mine")
         assert not other.exists()
