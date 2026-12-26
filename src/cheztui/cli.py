@@ -25,6 +25,7 @@ import contextlib
 import itertools
 import json
 import os
+import select
 import signal
 import sys
 from collections.abc import Callable, Sequence
@@ -386,6 +387,32 @@ def _written_output(result: ops.ScriptResult | ops.Refusal, as_json: bool, actio
     return code
 
 
+def _read_stdin() -> bytes:
+    """All of stdin, or `KeyboardInterrupt` on the first Ctrl-C, whenever it comes.
+
+    `sys.stdin.read()` can miss one that lands between two of its reads: Python has
+    noted it, but only acts on it once the next read returns. Here it also wakes
+    `select`.
+    """
+    fd = sys.stdin.fileno()
+    data = bytearray()
+    interrupted, wake = os.pipe()
+    os.set_blocking(wake, False)
+    previous = signal.set_wakeup_fd(wake)
+    try:
+        while True:
+            if fd not in select.select([fd, interrupted], [], [])[0]:
+                os.read(interrupted, 1)  # another signal: Ctrl-C's has raised by now
+            elif chunk := os.read(fd, 1 << 16):
+                data += chunk
+            else:
+                return bytes(data)
+    finally:
+        signal.set_wakeup_fd(previous)
+        os.close(interrupted)
+        os.close(wake)
+
+
 def _script(args: argparse.Namespace) -> int:
     """`edit` and `add`."""
     guard = Guard(_interrupts())
@@ -395,12 +422,8 @@ def _script(args: argparse.Namespace) -> int:
         spec = None
         if args.command == "edit":
             try:
-                raw = (
-                    sys.stdin.read()
-                    if args.ops == "-"
-                    else Path(args.ops).read_bytes().decode("utf-8")
-                )
-                spec = parse_spec(raw)
+                raw = _read_stdin() if args.ops == "-" else Path(args.ops).read_bytes()
+                spec = parse_spec(raw.decode("utf-8"))
             except (OSError, UnicodeError, SpecError) as e:
                 return _refusal(ops.Refusal(str(e)), args.json)
         result = run(_write(args, spec, guard))

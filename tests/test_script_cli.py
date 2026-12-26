@@ -1,6 +1,5 @@
 """Human and JSON edit/add CLI contracts (spec §7, §8)."""
 
-import io
 import json
 import re
 
@@ -91,11 +90,10 @@ def test_edit_output(scratch, capsys, as_json, mode):
 @pytest.mark.parametrize("as_json", [False, True])
 def test_template_note_and_stdin(scratch, capsys, monkeypatch, as_json):
     target = setup_file(scratch, template=True)
-    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(SPEC.raw)))
-    assert (
-        invoke(scratch, "edit", target, "--ops", "-", "--dry-run", *(["--json"] if as_json else []))
-        == 0
-    )
+    with spec_file(scratch).open() as stdin:
+        monkeypatch.setattr("sys.stdin", stdin)
+        flags = ["--json"] if as_json else []
+        assert invoke(scratch, "edit", target, "--ops", "-", "--dry-run", *flags) == 0
     out, err = capsys.readouterr()
     assert err == "note: ~/.foo is a template; the applied result differs from the edit\n"
     if as_json:
