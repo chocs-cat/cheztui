@@ -189,8 +189,18 @@ terminal, in a session of their own:
   that can't be opened, because gpg's prompt would otherwise open the terminal
   it names. A prompt in a window of its own still works, and cheztui waits for
   it.
-- Ctrl-C before the write, while it is being prepared, ends the command with
-  nothing written (exit 130).
+- Ctrl-C before the write, while it is being prepared or while `--ops -` waits
+  for its input, ends the command with nothing written (exit 130).
+- Once the write has started, its result alone decides the exit code, never
+  Ctrl-C. One while the result is printed stops nothing, and cheztui says so. A
+  second one gives up on output that nobody reads: exit 1, with the result's
+  line on stderr. Output that can't be printed for another reason, such as a
+  closed pipe, ends the same way.
+- Killing cheztui doesn't stop the write. A SIGTERM to cheztui or its process
+  group, or closing the terminal, ends cheztui only: chezmoi goes on in its own
+  session, and normally finishes and commits, with nobody to report the result.
+  A stuck chezmoi stays behind and has to be ended by hand, and an edit's
+  temporary spec file (§8) isn't deleted.
 
 **Preparation and execution** (`ops.py`, DEC-27). A prepared plan is data,
 not authorization to bypass pre-flight later.
@@ -772,7 +782,8 @@ What a new machine would get.
 `1` some target failed / refused, `2` usage or config error, `3` chezmoi
 missing or broken, or a chezmoi read failed (DEC-25), or, for `edit` and
 `add`, a git read in the pre-flight failed (DEC-41). Ctrl-C before `edit` or
-`add` writes anything exits `130`, with nothing on stdout (§5, DEC-55).
+`add` writes anything exits `130`, with nothing on stdout (§5, DEC-55). Once
+either has started its write, the exit is only `0` or `1` (§8).
 
 With no arguments on a terminal, cheztui loads its config first; a config
 error, or a `ui.theme` Textual doesn't know (`<path>: ui.theme '<name>' is
@@ -967,10 +978,13 @@ exits 1 with `{"error": "…", "stray": [path, …]}` on stdout, `stray` only
 for a dirty tree.
 
 **Failures after the write starts.** When the chezmoi command fails, is stopped
-by a second Ctrl-C (§5), or runs but the target doesn't verify, the exit is 1: `--json` prints the success
-shape plus `"error"`, and human output prints chezmoi's masked stderr and the
-error. When a failed command leaves a commit, or an uncommitted change with
-auto-commit on, the error says so. Exit codes otherwise follow §7.
+by a second Ctrl-C (§5), or runs but the target doesn't verify, the exit is 1:
+`--json` prints the success shape plus `"error"`, and human output prints
+chezmoi's masked stderr and the error. When a failed command leaves a commit, or
+an uncommitted change with auto-commit on, the error says so. A read that fails
+during the verification is such a failure too, not §7's exit 3: `verified` is
+`false`, and the error says that the write finished but couldn't be verified,
+why, and what is committed. Exit codes otherwise follow §7.
 
 ### New files
 

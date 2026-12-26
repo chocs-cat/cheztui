@@ -80,7 +80,8 @@ failing, or, for `edit` and `add`, git failing in chezmoi's source repo.
 Ctrl-C while `edit` or `add` writes doesn't stop the write: cheztui says it is
 waiting, and prints the result. A second Ctrl-C stops it, for a chezmoi that is
 stuck, and cheztui says what may be half done. Ctrl-C before the write ends the
-command with nothing written (exit `130`).
+command with nothing written (exit `130`). Killing cheztui, or closing its
+terminal, doesn't stop a write that has started: chezmoi finishes it on its own.
 
 The write can't ask you for a passphrase or a password in the terminal. If
 chezmoi's commits are signed, or its pushes need a login, unlock the key in its

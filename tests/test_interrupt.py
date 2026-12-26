@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import pty
+import select
 import signal
 import subprocess
 import sys
@@ -45,19 +46,24 @@ def until(condition: Callable[[], object]) -> None:
 class Command:
     """A cheztui command that leads a session of its own, as if from a terminal."""
 
-    def __init__(self, s: Scratch, *args: object, stdin: int = subprocess.DEVNULL) -> None:
+    def __init__(
+        self,
+        s: Scratch,
+        *args: object,
+        stdin: int = subprocess.DEVNULL,
+        stdout: int | None = None,
+        terminal: bool = False,
+    ) -> None:
         flags = ("--chezmoi-config", s.config, "--source", s.source, "--destination", s.home)
         self._out, self._err = s.root / "stdout", s.root / "stderr"
         with self._out.open("w") as out, self._err.open("w") as err:
             self.process = subprocess.Popen(
                 [sys.executable, "-P", "-c", _CHEZTUI, *map(str, (*flags, *args))],
                 stdin=stdin,
-                stdout=out,
+                stdout=out if stdout is None else stdout,
                 stderr=err,
                 start_new_session=True,
-                preexec_fn=(lambda: fcntl.ioctl(stdin, termios.TIOCSCTTY, 0))
-                if stdin >= 0
-                else None,
+                preexec_fn=(lambda: fcntl.ioctl(stdin, termios.TIOCSCTTY, 0)) if terminal else None,
             )
 
     @property
@@ -198,7 +204,7 @@ def test_a_signing_passphrase_that_must_be_typed_fails(scratch, monkeypatch, com
     terminal, tty = pty.openpty()
     try:
         monkeypatch.setenv("GPG_TTY", os.ttyname(tty))
-        running = Command(scratch, *args, "--json", stdin=tty)
+        running = Command(scratch, *args, "--json", stdin=tty, terminal=True)
         try:
             assert running.process.wait(60) == 1
         finally:
@@ -212,6 +218,106 @@ def test_a_signing_passphrase_that_must_be_typed_fails(scratch, monkeypatch, com
         "agent first, since cheztui can't ask for it; the source tree has uncommitted changes "
         f"({source})"
     )
+
+
+# --- Around the write (#153) --------------------------------------------------------
+
+
+class Unread:
+    """A result bigger than a pipe holds, on one that nobody reads yet, printed after
+    a write that has committed."""
+
+    def __init__(self, s: Scratch, command: str) -> None:
+        setup_file(s)
+        s.set_auto_commit(True)
+        text = "".join(f"line {i}\n" for i in range(60_000))
+        if command == "edit":
+            ops = [{"op": "append", "text": text}]
+            (s.root / "ops.json").write_text(json.dumps(ops))
+            args: tuple[object, ...] = ("edit", s.home / ".foo", "--ops", s.root / "ops.json")
+        else:
+            (s.home / "new").write_text(text)
+            args = ("add", s.home / "new")
+        self.read, write = os.pipe()
+        self.running = Command(s, *args, "--json", stdout=write)
+        os.close(write)
+        # The first bytes: from here on it is printing, and blocked.
+        until(lambda: select.select([self.read], [], [], 0)[0] or self.running.process.poll())
+        assert self.running.process.poll() is None, self.running.err
+        self.sha = s.git("rev-parse", "HEAD").stdout.strip()
+
+    def rest(self) -> bytes:
+        with os.fdopen(self.read, "rb") as f:
+            return f.read()
+
+
+PRINTING = "cheztui: printing the result; Ctrl-C again stops that\n"
+
+
+@requires_chezmoi
+@pytest.mark.parametrize("command", ["edit", "add"])
+def test_ctrl_c_while_the_result_is_printed_changes_nothing(scratch, command):
+    unread = Unread(scratch, command)
+    unread.running.ctrl_c()
+    until(lambda: unread.running.err == PRINTING)
+    payload = json.loads(unread.rest())
+    assert unread.running.process.wait(60) == 0
+    assert payload["commit"]["sha"] == unread.sha
+    assert payload["verified"] is True
+
+
+@requires_chezmoi
+@pytest.mark.parametrize("command", ["edit", "add"])
+def test_a_second_ctrl_c_gives_up_on_the_output_and_names_the_commit(scratch, command):
+    unread = Unread(scratch, command)
+    unread.running.ctrl_c()
+    until(lambda: unread.running.err == PRINTING)
+    unread.running.ctrl_c()
+    assert unread.running.process.wait(60) == 1  # with the pipe still full
+    os.close(unread.read)
+    done = "edited ~/.foo" if command == "edit" else "added ~/new"
+    last = unread.running.err.removeprefix(PRINTING)
+    assert last.startswith(f"cheztui: couldn't print the whole result: {done} → {unread.sha[:7]} ")
+
+
+@requires_chezmoi
+def test_a_reader_that_goes_away_still_leaves_the_result_on_stderr(scratch):
+    unread = Unread(scratch, "edit")
+    os.close(unread.read)
+    assert unread.running.process.wait(60) == 1
+    expected = f"cheztui: couldn't print the whole result: edited ~/.foo → {unread.sha[:7]} "
+    assert unread.running.err.startswith(expected)
+    assert unread.running.err.count("\n") == 1
+
+
+@requires_chezmoi
+def test_one_ctrl_c_ends_a_command_that_waits_for_its_ops(scratch):
+    target = setup_file(scratch)
+    read, write = os.pipe()
+    running = Command(scratch, "edit", target, "--ops", "-", stdin=read)
+    os.close(read)
+    try:
+        # It takes this once it reads: more than a pipe holds.
+        os.write(write, b" " * 60_000)
+        os.write(write, b" " * 60_000)
+        running.ctrl_c()
+        assert running.process.wait(60) == 130  # with its input still open
+    finally:
+        running.process.kill()
+        os.close(write)
+    assert (running.out, running.err) == ("", "")
+
+
+@requires_chezmoi
+@pytest.mark.parametrize("command", ["edit", "add"])
+def test_killing_cheztui_leaves_the_write_to_finish(scratch, committing, monkeypatch, command):
+    monkeypatch.setenv("TMPDIR", str(scratch.root))  # an edit's spec file stays behind
+    running = start(scratch, committing, *write_args(scratch, command))
+    os.killpg(running.process.pid, signal.SIGTERM)
+    assert running.process.wait(60) == -signal.SIGTERM
+    committing.go.touch()
+    until(lambda: scratch.git("rev-list", "--count", "HEAD").stdout == "2\n")
+    until(lambda: scratch.git("status", "--porcelain").stdout == "")
 
 
 # --- Moments a command can't be held at from outside ------------------------------

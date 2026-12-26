@@ -87,7 +87,9 @@ DEC-27 to DEC-30), one instance per front end:
   (DEC-18, DEC-31).
 - The CLI gives `WriteOps` a `runner.Guard`, which runs a scripted write and its
   verification without the terminal, handles Ctrl-C, and can stop them (spec §5
-  *Ctrl-C and the terminal*, DEC-55). The TUI has none.
+  *Ctrl-C and the terminal*, DEC-55). The TUI has none. It never gives Ctrl-C
+  back: once `guard.started`, the CLI's exit code comes from the result, so a
+  failure after the write goes in the result and is never raised.
 - Each `WriteCommand.env` reaches only its command.
 - Interactive writes (edit, merge) take a front end's runner
   (`interactive_runner`, plus `interactive_env`); `chezmoi.py` still builds

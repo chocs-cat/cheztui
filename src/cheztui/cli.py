@@ -12,7 +12,8 @@ Global flags go before the command: -n/--dry-run, --chezmoi-config PATH,
 --source PATH, --destination PATH (DEC-19).
 
 Exit codes: 0 ok, 1 some target failed or was refused (for verify: not
-verified), 2 usage/config error, 3 chezmoi missing or broken, or a chezmoi
+verified; for edit and add also: written, but not verified or not all of the
+result printed), 2 usage/config error, 3 chezmoi missing or broken, or a chezmoi
 read failed (DEC-25), or a git read in edit's or add's pre-flight (DEC-41),
 130 Ctrl-C before edit or add wrote anything (DEC-55).
 """
@@ -20,15 +21,18 @@ read failed (DEC-25), or a git read in edit's or add's pre-flight (DEC-41),
 from __future__ import annotations
 
 import argparse
+import contextlib
 import itertools
 import json
+import os
+import signal
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from cheztui import __version__, config, ops
 from cheztui.chezmoi import Chezmoi, ChezmoiError
-from cheztui.edit import SpecError, parse_spec
+from cheztui.edit import Spec, SpecError, parse_spec
 from cheztui.git import GitError
 from cheztui.runner import Guard, run
 
@@ -254,6 +258,22 @@ def _refusal(result: ops.Refusal, as_json: bool) -> int:
     return EXIT_FAILED
 
 
+def _result_line(result: ops.ScriptResult | ops.Refusal, action: str) -> str:
+    if isinstance(result, ops.Refusal):
+        return result.message
+    if result.error is not None:
+        return result.error
+    # The TUI's log-line form, from the same code (§8 Output, DEC-35).
+    return ops.outcome_line(
+        "edit" if action == "edit" else "add",
+        (result.target,),
+        dry_run=result.dry_run,
+        commit=result.commit,
+        pushed=result.pushed,
+        state=result.state,
+    )
+
+
 def _script_output(result: ops.ScriptResult | ops.Refusal, as_json: bool, action: str) -> int:
     if isinstance(result, ops.Refusal):
         return _refusal(result, as_json)
@@ -296,17 +316,7 @@ def _script_output(result: ops.ScriptResult | ops.Refusal, as_json: bool, action
         elif result.skipped:
             print(f"skipped {name}: already contains {result.skip_text!r}, leaving unchanged")
         else:
-            # The TUI's log-line form, from the same code (§8 Output, DEC-35).
-            print(
-                ops.outcome_line(
-                    "edit" if action == "edit" else "add",
-                    (result.target,),
-                    dry_run=result.dry_run,
-                    commit=result.commit,
-                    pushed=result.pushed,
-                    state=result.state,
-                )
-            )
+            print(_result_line(result, action))
     return EXIT_FAILED if result.error is not None or result.verified is False else EXIT_OK
 
 
@@ -323,17 +333,90 @@ def _interrupts() -> Callable[[Guard], None]:
     return pressed
 
 
-async def _write(args: argparse.Namespace) -> int:
-    # Read and parse the spec before config, version checks or any chezmoi call (§8).
-    spec = None
-    if args.command == "edit":
-        try:
-            raw = (
-                sys.stdin.read() if args.ops == "-" else Path(args.ops).read_bytes().decode("utf-8")
-            )
-            spec = parse_spec(raw)
-        except (OSError, UnicodeError, SpecError) as e:
-            return _refusal(ops.Refusal(str(e)), args.json)
+class _OutputStopped(Exception):
+    """A second Ctrl-C while the result is printed."""
+
+
+# Ctrl-C while the result is printed, press by press. Whoever should read it may not,
+# and then printing waits for ever: these run in the signal handler, not after it.
+
+
+def _say_printing(signum: int, frame: object) -> None:
+    signal.signal(signal.SIGINT, _stop_printing)
+    with contextlib.suppress(OSError):
+        # Not `print`, which can't be entered again from inside itself.
+        os.write(2, b"cheztui: printing the result; Ctrl-C again stops that\n")
+
+
+def _stop_printing(signum: int, frame: object) -> None:
+    signal.signal(signal.SIGINT, _exit_failed)
+    raise _OutputStopped
+
+
+def _exit_failed(signum: int, frame: object) -> None:
+    os._exit(EXIT_FAILED)  # stderr is stuck too
+
+
+def _written_output(result: ops.ScriptResult | ops.Refusal, as_json: bool, action: str) -> int:
+    """Print the result of a write that was started; it alone decides the exit code.
+
+    Ctrl-C never gives 130 here, which says that nothing was written (spec §5).
+    Output that can't all be printed gives 1, with the result's line on stderr.
+    """
+    interruptible = callable(signal.getsignal(signal.SIGINT))  # else it is ignored
+
+    def on_interrupt(handler: Callable[[int, object], None] | signal.Handlers) -> None:
+        if interruptible:
+            signal.signal(signal.SIGINT, handler)
+
+    try:
+        on_interrupt(_say_printing)
+        code = _script_output(result, as_json, action)
+        print(end="", flush=True)  # not at exit, where a failure would change the code
+        on_interrupt(signal.SIG_IGN)  # until the process has ended
+    except (_OutputStopped, OSError, UnicodeError):
+        on_interrupt(_exit_failed)
+        code = EXIT_FAILED
+        with contextlib.suppress(OSError):
+            # What is left in the buffer would be written at exit, and wait again.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        with contextlib.suppress(OSError):
+            _error(f"couldn't print the whole result: {_result_line(result, action)}")
+        on_interrupt(signal.SIG_IGN)
+    return code
+
+
+def _script(args: argparse.Namespace) -> int:
+    """`edit` and `add`."""
+    guard = Guard(_interrupts())
+    try:
+        # Read and parse the spec before config, version checks or any chezmoi call (§8),
+        # and outside the event loop, where Ctrl-C couldn't end the read.
+        spec = None
+        if args.command == "edit":
+            try:
+                raw = (
+                    sys.stdin.read()
+                    if args.ops == "-"
+                    else Path(args.ops).read_bytes().decode("utf-8")
+                )
+                spec = parse_spec(raw)
+            except (OSError, UnicodeError, SpecError) as e:
+                return _refusal(ops.Refusal(str(e)), args.json)
+        result = run(_write(args, spec, guard))
+        if isinstance(result, int):
+            return result
+        if not guard.started:
+            return _script_output(result, args.json, args.command)
+    except KeyboardInterrupt:  # no write was started: `Guard` has Ctrl-C from there
+        return EXIT_INTERRUPTED
+    return _written_output(result, args.json, args.command)
+
+
+async def _write(
+    args: argparse.Namespace, spec: Spec | None, guard: Guard
+) -> ops.ScriptResult | ops.Refusal | int:
+    """The command's result, or the exit code of an error, already printed."""
     try:
         settings = config.load()
     except config.ConfigError as e:
@@ -347,29 +430,28 @@ async def _write(args: argparse.Namespace) -> int:
     )
     try:
         await chezmoi.check_version()
-        writes = ops.WriteOps(chezmoi, settings, guard=Guard(_interrupts()))
+        writes = ops.WriteOps(chezmoi, settings, guard=guard)
         if args.command == "edit":
             assert spec is not None
-            result = await writes.edit(
+            return await writes.edit(
                 args.target,
                 spec,
                 dry_run=args.command_dry_run,
                 allow_drift=args.allow_drift,
                 reveal=args.reveal,
             )
-        else:
-            result = await writes.add(
-                args.target,
-                template=args.template,
-                encrypt=args.encrypt,
-                dry_run=args.command_dry_run,
-                reveal=args.reveal,
-            )
+        return await writes.add(
+            args.target,
+            template=args.template,
+            encrypt=args.encrypt,
+            dry_run=args.command_dry_run,
+            reveal=args.reveal,
+        )
     except (ChezmoiError, GitError) as e:
         # A failed chezmoi or git read exits 3, nothing on stdout (spec §7; DEC-25, DEC-41).
+        # It is one before the write: `WriteOps` puts a later one in the result.
         _error(ops.failure_message(e))
         return EXIT_CHEZMOI
-    return _script_output(result, args.json, args.command)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -381,10 +463,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command in ("edit", "add"):
-        try:
-            return run(_write(args))
-        except KeyboardInterrupt:  # before the write: `Guard` has Ctrl-C from there
-            return EXIT_INTERRUPTED
+        return _script(args)
     if args.command is not None:
         return run(_read(args))
     if not _on_terminal():
