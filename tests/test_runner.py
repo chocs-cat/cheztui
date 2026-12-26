@@ -87,6 +87,7 @@ for turns in range(6):
 """
 
 
+@pytest.mark.usefixtures("scratch")
 def test_a_failure_while_other_processes_start_is_reported():
     # In a process of its own: unfixed, it hangs on Python 3.11 to 3.13 (#93).
     done = subprocess.run(
