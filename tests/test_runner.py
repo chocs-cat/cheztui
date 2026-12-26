@@ -69,7 +69,7 @@ async def test_cancelling_kills_the_child(tmp_path):
 # Reads started beside one that fails, which are still starting when it does.
 _FAILING = """
 import asyncio, sys
-from cheztui.runner import Guard, run, run_subprocess
+from cheztui.runner import run, run_subprocess
 
 async def fail(turns):
     for _ in range(turns):

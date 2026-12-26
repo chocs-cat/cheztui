@@ -9,6 +9,7 @@ refuses a chezmoi or git that a test starts without them.
 from __future__ import annotations
 
 import shutil
+import signal
 import subprocess
 from collections.abc import Generator
 from dataclasses import dataclass
@@ -98,6 +99,14 @@ def isolation(_isolation: Isolation) -> Generator[Isolation]:
     even when the code under test caught the refusal."""
     yield _isolation
     _isolation.verify()
+
+
+@pytest.fixture(autouse=True)
+def _ctrl_c() -> Generator[None]:
+    """Gives Ctrl-C back to pytest: `edit` and `add` keep it until the process ends."""
+    handler = signal.getsignal(signal.SIGINT)
+    yield
+    signal.signal(signal.SIGINT, handler)
 
 
 @pytest.fixture

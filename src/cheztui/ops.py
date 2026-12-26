@@ -1386,13 +1386,16 @@ def outcome_line(
 STOPPED_FIRST = "stopped before the write started; nothing was written"
 
 
+def _committed(commit: Commit, pushed: bool | None) -> str:
+    return f"chezmoi had committed {commit.sha[:7]} ({'pushed' if pushed else 'not pushed'})"
+
+
 def _source_left(result: CommandResult) -> str:
     """What a failed or stopped command left in the source tree."""
     if result.reporting_error is not None:
         return "the source tree may have uncommitted changes"
     if result.commit is not None:
-        push = "pushed" if result.pushed else "not pushed"
-        return f"chezmoi had committed {result.commit.sha[:7]} ({push})"
+        return _committed(result.commit, result.pushed)
     if result.stray:
         return f"the source tree has uncommitted changes ({some(result.stray)})"
     return "the source tree has no uncommitted changes"
@@ -1840,15 +1843,23 @@ class WriteOps:
     async def _checked_after(
         self, result: ScriptResult, check: Coroutine[Any, Any, ScriptResult]
     ) -> ScriptResult:
-        """`check`, which verifies a finished write, unless a second Ctrl-C ends it."""
-        if self._guard is None:
-            return await check
+        """`check`, which verifies a finished write, unless a second Ctrl-C ends it.
+
+        Its failure is the result's error, never raised: a failed read means that
+        nothing was written (spec §7), and here the write went through (§8).
+        """
+        name = display_target(result.target)
         try:
-            return await self._guard.stoppable(check)
+            return await (check if self._guard is None else self._guard.stoppable(check))
         except Stopped:
-            name = display_target(result.target)
             error = f"stopped before {name} was verified; the write itself had finished"
-            return replace(result, verified=False, error=error)
+        except ChezmoiError as e:
+            error = f"the write finished, but {name} couldn't be verified: {failure_message(e)}"
+        if result.commit is not None:
+            error += f"; {_committed(result.commit, result.pushed)}"
+        elif result.state == "not committed":
+            error += "; the change isn't committed"
+        return replace(result, verified=False, error=error)
 
     def _script_result(
         self, result: ScriptResult, outcome: WriteResult, *, auto_commit: bool

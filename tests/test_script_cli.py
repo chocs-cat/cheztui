@@ -1,6 +1,5 @@
 """Human and JSON edit/add CLI contracts (spec §7, §8)."""
 
-import io
 import json
 import re
 
@@ -91,11 +90,10 @@ def test_edit_output(scratch, capsys, as_json, mode):
 @pytest.mark.parametrize("as_json", [False, True])
 def test_template_note_and_stdin(scratch, capsys, monkeypatch, as_json):
     target = setup_file(scratch, template=True)
-    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(SPEC.raw)))
-    assert (
-        invoke(scratch, "edit", target, "--ops", "-", "--dry-run", *(["--json"] if as_json else []))
-        == 0
-    )
+    with spec_file(scratch).open() as stdin:
+        monkeypatch.setattr("sys.stdin", stdin)
+        flags = ["--json"] if as_json else []
+        assert invoke(scratch, "edit", target, "--ops", "-", "--dry-run", *flags) == 0
     out, err = capsys.readouterr()
     assert err == "note: ~/.foo is a template; the applied result differs from the edit\n"
     if as_json:
@@ -261,6 +259,45 @@ def test_failure_after_write(scratch, capsys, monkeypatch, as_json, case):
         assert err.endswith(f"cheztui: {expected}\n")
         assert not out.endswith("(not committed)\n")
     assert target.read_bytes() == (b"old\n" if case == "hash" else b"new\n")
+
+
+@requires_chezmoi
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("command", ["edit", "add"])
+def test_a_failed_read_after_the_write_reports_the_write(scratch, capsys, command, as_json):
+    # A chezmoi hook that fails the reads of the verification, once the write has committed.
+    target = setup_file(scratch)
+    hook = scratch.root / "hook"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'[ "$(git -C "{scratch.source}" rev-list --count HEAD)" = 1 ] && exit 0\n'
+        "echo password=hunter2 >&2\nexit 1\n"
+    )
+    hook.chmod(0o755)
+    read = "execute-template" if command == "edit" else "managed"
+    scratch.config.write_text(
+        f'[git]\n    autoCommit = true\n[hooks.{read}.pre]\n    command = "{hook}"\n'
+    )
+    if command == "edit":
+        args = ("edit", target, "--ops", spec_file(scratch))
+        name = "~/.foo"
+    else:
+        (scratch.home / "new").write_text("new\n")
+        args = ("add", scratch.home / "new")
+        name = "~/new"
+    assert invoke(scratch, *args, *(["--json"] if as_json else [])) == 1
+    out, err = capsys.readouterr()
+    sha = scratch.git("rev-parse", "HEAD").stdout.strip()
+    assert scratch.git("rev-list", "--count", "HEAD").stdout == "2\n"
+    error = json.loads(out)["error"] if as_json else err
+    assert f"the write finished, but {name} couldn't be verified: chezmoi exited 1" in error
+    assert sha[:7] in error
+    assert "hunter2" not in out + err
+    if as_json:
+        payload = json.loads(out)
+        assert payload["commit"]["sha"] == sha
+        assert (payload["pushed"], payload["verified"]) == (False, False)
+        assert err == ""
 
 
 @requires_chezmoi

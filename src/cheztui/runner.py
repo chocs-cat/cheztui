@@ -133,36 +133,48 @@ class Guard:
     ENV: Final = {"GPG_TTY": "/dev/null/no-terminal"}
 
     def __init__(self, on_interrupt: Callable[[Guard], None]) -> None:
+        self.started = False
         self.stopped = False
         self._on_interrupt = on_interrupt
         self._calls: list[_Guarded] = []
         self._work: asyncio.Future[Any] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None  # while `protecting`
 
     @contextlib.contextmanager
     def protecting(self) -> Generator[None]:
-        with self._handling_interrupts():
+        """Run the processes started inside out of Ctrl-C's reach.
+
+        Ctrl-C isn't given back afterwards, only ignored: until the result is
+        printed, the default would end the command as if nothing had been written.
+        """
+        self._loop = asyncio.get_running_loop()
+        try:
+            self._take_interrupts()
+            self.started = True
             token = _guard.set(self)
             try:
                 yield
             finally:
                 _guard.reset(token)
-
-    @contextlib.contextmanager
-    def _handling_interrupts(self) -> Generator[None]:
-        previous = signal.getsignal(signal.SIGINT)
-        if not callable(previous):  # ignored, as in a script's background job
-            yield
-            return
-        loop = asyncio.get_running_loop()
-        loop.add_signal_handler(signal.SIGINT, self._on_interrupt, self)
-        try:
-            task = asyncio.current_task()
-            if task is not None and task.cancelling():
-                raise asyncio.CancelledError  # a Ctrl-C just before: nothing has started
-            yield
         finally:
-            loop.remove_signal_handler(signal.SIGINT)
-            signal.signal(signal.SIGINT, previous)
+            self._loop = None
+
+    def _take_interrupts(self) -> None:
+        if not callable(signal.getsignal(signal.SIGINT)):
+            return  # ignored, as in a script's background job
+        # Not `loop.add_signal_handler`: the loop gives Ctrl-C back when it closes.
+        signal.signal(signal.SIGINT, self._pressed)
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise asyncio.CancelledError  # a Ctrl-C just before: nothing has started
+
+    def _pressed(self, signum: int, frame: object) -> None:
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._interrupted)
+
+    def _interrupted(self) -> None:
+        if self._loop is not None:  # else the write ended meanwhile
+            self._on_interrupt(self)
 
     @contextlib.contextmanager
     def one(self) -> Generator[_Guarded]:
