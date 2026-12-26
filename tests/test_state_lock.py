@@ -13,7 +13,17 @@ from pathlib import Path
 import pytest
 
 from cheztui.chezmoi import Chezmoi, ChezmoiFailed
-from cheztui.ops import Drift, UnmanagedEntry, WriteOps, WritePlan, drift
+from cheztui.edit import spec_from_json
+from cheztui.ops import (
+    Drift,
+    Refusal,
+    ScriptResult,
+    UnmanagedEntry,
+    WriteOps,
+    WritePlan,
+    WriteResult,
+    drift,
+)
 from cheztui.runner import Completed, run_subprocess
 from tests.conftest import Scratch, requires_chezmoi
 from tests.fake_chezmoi import FakeChezmoi
@@ -142,6 +152,19 @@ async def forget(scratch: Scratch) -> Prepare:
     )
 
 
+async def destroy(scratch: Scratch) -> Prepare:
+    return lambda ops: ops.prepare(
+        "destroy", [row(scratch.home / ".b", source=scratch.source / "dot_b")]
+    )
+
+
+async def re_add(scratch: Scratch) -> Prepare:
+    (scratch.home / ".b").write_text("changed too\n")
+    return lambda ops: ops.prepare(
+        "re-add", [row(scratch.home / ".b", source=scratch.source / "dot_b")]
+    )
+
+
 async def add(scratch: Scratch) -> Prepare:
     return lambda ops: ops.prepare_add([UnmanagedEntry(scratch.home / ".new", "file")])
 
@@ -194,7 +217,7 @@ async def test_a_preview_that_waited_checks_the_tree_again(
 
 
 @requires_chezmoi
-@pytest.mark.parametrize("action", [add, set_exact])
+@pytest.mark.parametrize("action", [add, set_exact, forget, destroy, re_add])
 async def test_a_confirmed_write_refuses_without_waiting(scratch: Scratch, action: Action):
     target = setup(scratch)
     scratch.set_auto_commit(True)
@@ -214,6 +237,97 @@ async def test_a_confirmed_write_refuses_without_waiting(scratch: Scratch, actio
         assert "persistent state lock" in (done.error or "")
         assert snapshot(scratch) == before
     assert snapshot(scratch) == before
+
+
+@requires_chezmoi
+async def test_a_scripted_edit_refuses_while_another_write_runs(scratch: Scratch):
+    target = setup(scratch)
+    scratch.set_auto_commit(True)
+    ops = live_ops(scratch)
+    execute = ops.execute
+    spec = spec_from_json([{"op": "replace", "old": ".b", "new": "edited"}])
+    async with contextlib.AsyncExitStack() as stack:
+        before = []
+
+        async def late(plan: WritePlan, *, confirmed: bool) -> WriteResult:
+            # Planning would have waited: the other write starts once the edit is planned.
+            await stack.enter_async_context(outside_write(scratch, target))
+            before.append(snapshot(scratch))
+            return await execute(plan, confirmed=confirmed)
+
+        # Its own patch: undoing the fixture's would undo the scratch HOME with it.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(ops, "execute", late)
+            refused = await ops.edit(scratch.home / ".b", spec)
+        assert isinstance(refused, Refusal), refused
+        assert "persistent state lock" in refused.message
+        assert [snapshot(scratch)] == before
+    assert [snapshot(scratch)] == before
+    done = await ops.edit(scratch.home / ".b", spec)
+    assert isinstance(done, ScriptResult), done
+    assert (done.error, done.verified) == (None, True)
+
+
+def end_in_the_lock_check(cz: Chezmoi, release: Path, change: Callable[[], object]) -> None:
+    """Make `change`, and end the outside write, while `cz` first checks the lock."""
+    runner = cz.runner
+
+    async def during(argv: Sequence[str], **kwargs) -> Completed:
+        if subcommand(argv)[0] != "source-path" or release.exists():
+            return await runner(argv, **kwargs)
+        check = asyncio.ensure_future(runner(argv, **kwargs))
+        change()
+        release.touch()
+        done = await check
+        while LOCKED.strip() in done.stderr:  # the write took over chezmoi's second to end
+            done = await runner(argv, **kwargs)
+        return done
+
+    cz.runner = during
+
+
+@requires_chezmoi
+async def test_a_destroy_spares_a_file_made_while_it_waited(scratch: Scratch):
+    target = setup(scratch)
+    scratch.set_auto_commit(True)
+    cz = scratch.chezmoi()
+    ops = live_ops(scratch, cz)
+    directory = scratch.home / ".d"
+    plan = await ops.prepare(
+        "destroy", [row(directory, source=scratch.source / "dot_d", kind="dir")]
+    )
+    assert plan.commands, plan
+    async with outside_write(scratch, target) as release:
+        end_in_the_lock_check(
+            cz, release, lambda: (directory / "notes").write_text("the other write's\n")
+        )
+        (done,) = (await ops.execute(plan, confirmed=True)).results
+        assert release.exists()
+    assert done.outcome == "refused", done
+    assert "notes" in (done.error or "")
+    assert (directory / "notes").read_text() == "the other write's\n"
+    assert (directory / "x").exists()
+
+
+@requires_chezmoi
+@pytest.mark.parametrize("action", [forget, add])
+async def test_a_confirmed_write_commits_no_edit_made_while_it_waited(
+    scratch: Scratch, action: Action
+):
+    target = setup(scratch)
+    scratch.set_auto_commit(True)
+    cz = scratch.chezmoi()
+    ops = live_ops(scratch, cz)
+    plan = await (await action(scratch))(ops)
+    assert not plan.blocked, plan.error
+    async with outside_write(scratch, target) as release:
+        committed = snapshot(scratch)[0]
+        by_hand = scratch.source / "dot_d" / "x"
+        end_in_the_lock_check(cz, release, lambda: by_hand.write_text("by hand\n"))
+        (done,) = (await ops.execute(plan, confirmed=True)).results
+        assert release.exists()
+    assert (done.outcome, done.stray) == ("refused", ("dot_d/x",))
+    assert snapshot(scratch)[:2] == (committed, " M dot_d/x\n")
 
 
 async def test_a_preview_starts_over_whatever_waited():

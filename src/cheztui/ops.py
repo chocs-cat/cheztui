@@ -1009,6 +1009,9 @@ INTERACTIVE: frozenset[Action] = frozenset(
     {"edit", "edit-source", "edit-special", "merge"}
 )  # DEC-4
 ONE_TARGET: frozenset[Action] = frozenset({"edit", "edit-source"})
+# chezmoi changes files for these before it takes its state's lock, so one that
+# finds it held fails half done, with nothing committed (#141).
+CHANGES_BEFORE_LOCK: frozenset[Action] = frozenset({"re-add", "forget", "destroy", "edit", "add"})
 PREVIEW_FLAGS = ("--dry-run", "--verbose", "--no-pager", "--color=false", "--use-builtin-diff")
 
 # What the attribute picker sets, by kind, in the order it lists them (spec §6
@@ -3206,7 +3209,8 @@ class WriteOps:
             warning: tuple[str, ...] = ()
             commands = plan.commands
             for i, command in enumerate(commands):
-                pf = await self._recheck(plan, command)
+                # First: chezmoi can wait in it, and no check may be older than a wait.
+                pf = await self._lock_held(command) or await self._recheck(plan, command)
                 if isinstance(pf, CommandResult):
                     results.append(pf)
                     return _result(results, commands[i + 1 :], warning, self.chezmoi.dry_run)
@@ -3225,6 +3229,18 @@ class WriteOps:
                 if result.outcome == "failed" or result.reporting_error is not None:
                     return _result(results, commands[i + 1 :], warning, self.chezmoi.dry_run)
             return _result(results, (), warning, self.chezmoi.dry_run)
+
+    async def _lock_held(self, command: WriteCommand) -> CommandResult | None:
+        """The refusal of a command that would stop half done on chezmoi's lock,
+        while another write holds it (spec §5)."""
+        if command.action not in CHANGES_BEFORE_LOCK:
+            return None
+        checks = replace(self.chezmoi, stop_on_lock=True)
+        try:
+            await sanitized(checks.source_path(), None, whole=True)
+        except (ChezmoiError, LockHeld) as e:  # masked, or only chezmoi's lock error
+            return _refused(command, f"pre-flight failed: {e}")
+        return None
 
     async def _recheck(self, plan: WritePlan, command: WriteCommand) -> Preflight | CommandResult:
         """A fresh pre-flight before a command (DEC-27), or the refusal that stops here."""
@@ -3260,7 +3276,6 @@ class WriteOps:
         # would come after chezmoi's own second of waiting.
         checks = self.running(replace(self.chezmoi, stop_on_lock=True))
         try:
-            before = await git.head()
             if command.action == "destroy":
                 # Again, on what is there now: a preview can stay open (DEC-44).
                 reasons = await checks._in_the_way(command.targets, pf)
@@ -3276,6 +3291,8 @@ class WriteOps:
                 reason = await checks._cant_adopt(command, pf)
                 if reason is not None:
                     return _refused(command, reason)
+            # After the checks: chezmoi may have waited in one for another's commit.
+            before = await git.head()
         except (ChezmoiError, GitError, LockHeld) as e:
             return _refused(command, f"pre-flight failed: {mask(str(e))}")
         if command.action == "edit-special":

@@ -177,7 +177,14 @@ not authorization to bypass pre-flight later.
   external edits between the check and the command.
 - Once a write is confirmed, nothing waits for another chezmoi write (§10)
   until the command has run: a check that finds the state locked refuses the
-  command.
+  command. Add, re-add, edit with apply, forget and destroy start with such a
+  check (`source-path`), because chezmoi changes the source, and for destroy
+  the destination, before it takes the lock: refused there, it leaves the
+  change half done and uncommitted. The check comes before the pre-flight and
+  every other check, since chezmoi waits up to a second for the lock and what
+  was checked before a wait may have changed in it. A write that starts
+  between the check and the command, or while the editor is open, can still
+  leave a change half done.
 - `HEAD` is read immediately before and after each command, even a failed
   one. A commit is reported only when the SHA changed (an unborn `HEAD`
   becoming a commit included).
